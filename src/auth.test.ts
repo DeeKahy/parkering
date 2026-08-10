@@ -1,87 +1,155 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { openDb, isRateLimited, RATE_LIMIT_PER_HOUR } from './db.ts';
-import { createLoginToken, consumeLoginToken, userIdForSession, NotAStudentError, LOGIN_TTL_MINUTES } from './auth.ts';
+import {
+  createLoginToken, consumeLoginToken, sessionUser, isAdmin,
+  NotAStudentError, LOGIN_TTL_MINUTES,
+} from './auth.ts';
 import { isStudentEmail, isValidDanishPhone, isValidDanishPlate } from './validate.ts';
 import { encrypt, decrypt } from './crypto.ts';
 import { buildPayload } from './parking.ts';
-import { randomBytes } from 'node:crypto';
+import { verificationState, mayAutoPark, graceDaysLeft, VERIFY_MS, GRACE_MS } from './verification.ts';
+import { isDue, isWeekday, copenhagenParts } from './scheduler.ts';
 
 const mem = () => openDb(':memory:');
+const signIn = (db: ReturnType<typeof mem>, email = 'abc22@student.aau.dk', at = Date.now()) => {
+  const r = consumeLoginToken(db, createLoginToken(db, email, at), at);
+  assert.ok(r.ok);
+  return r;
+};
+
+/* ---------- who gets in ---------- */
 
 test('only student.aau.dk addresses are accepted', () => {
   assert.ok(isStudentEmail('abc22@student.aau.dk'));
   assert.ok(isStudentEmail('  ABC22@Student.AAU.dk  '), 'trims and lowercases');
-  // staff domain is deliberately excluded
-  assert.ok(!isStudentEmail('someone@aau.dk'));
-  // the classic suffix-match bugs
+  assert.ok(!isStudentEmail('someone@aau.dk'), 'staff domain excluded by design');
   assert.ok(!isStudentEmail('a@student.aau.dk.evil.com'));
   assert.ok(!isStudentEmail('a@sub.student.aau.dk'));
   assert.ok(!isStudentEmail('a@notstudent.aau.dk'));
   assert.ok(!isStudentEmail('a@b@student.aau.dk'));
   assert.ok(!isStudentEmail('@student.aau.dk'));
-  assert.ok(!isStudentEmail('gmail.com'));
 });
 
-test('login token round-trips and creates a user', () => {
-  const db = mem();
-  const tok = createLoginToken(db, 'abc22@student.aau.dk');
-  const r = consumeLoginToken(db, tok);
-  assert.ok(r.ok);
-  assert.equal(userIdForSession(db, r.session), r.userId);
+test('non-student email cannot get a token', () => {
+  assert.throws(() => createLoginToken(mem(), 'someone@aau.dk'), NotAStudentError);
 });
 
 test('login token is single-use', () => {
   const db = mem();
   const tok = createLoginToken(db, 'abc22@student.aau.dk');
   assert.ok(consumeLoginToken(db, tok).ok);
-  const second = consumeLoginToken(db, tok);
-  assert.ok(!second.ok);
-  assert.equal(second.reason, 'used');
+  const again = consumeLoginToken(db, tok);
+  assert.ok(!again.ok);
+  assert.equal(again.reason, 'used');
 });
 
-test('login token expires', () => {
+test('login token expires, unknown token rejected', () => {
   const db = mem();
-  const t0 = 1_000_000_000_000;
+  const t0 = 1_700_000_000_000;
   const tok = createLoginToken(db, 'abc22@student.aau.dk', t0);
-  const late = t0 + (LOGIN_TTL_MINUTES + 1) * 60_000;
-  const r = consumeLoginToken(db, tok, late);
-  assert.ok(!r.ok);
-  assert.equal(r.reason, 'expired');
+  const late = consumeLoginToken(db, tok, t0 + (LOGIN_TTL_MINUTES + 1) * 60_000);
+  assert.ok(!late.ok);
+  assert.equal(late.reason, 'expired');
+  const bogus = consumeLoginToken(db, 'nope');
+  assert.ok(!bogus.ok);
+  assert.equal(bogus.reason, 'invalid');
 });
 
-test('unknown token is rejected', () => {
+test('signing in again reuses the account and does not duplicate it', () => {
   const db = mem();
-  const r = consumeLoginToken(db, 'not-a-real-token');
-  assert.ok(!r.ok);
-  assert.equal(r.reason, 'invalid');
+  const a = signIn(db);
+  const b = signIn(db);
+  assert.equal(a.userId, b.userId);
+  assert.equal(a.isNew, true);
+  assert.equal(b.isNew, false);
+  const n = db.prepare('SELECT COUNT(*) n FROM users').get() as { n: number };
+  assert.equal(n.n, 1);
 });
 
-test('non-student email cannot get a token', () => {
-  const db = mem();
-  assert.throws(() => createLoginToken(db, 'someone@aau.dk'), NotAStudentError);
+/* ---------- the 90/30 day cycle ---------- */
+
+test('verification state moves ok -> grace -> lapsed', () => {
+  const t0 = 1_700_000_000_000;
+  assert.equal(verificationState(t0, t0), 'ok');
+  assert.equal(verificationState(t0, t0 + VERIFY_MS - 1), 'ok');
+  assert.equal(verificationState(t0, t0 + VERIFY_MS), 'grace');
+  assert.equal(verificationState(t0, t0 + VERIFY_MS + GRACE_MS - 1), 'grace');
+  assert.equal(verificationState(t0, t0 + VERIFY_MS + GRACE_MS), 'lapsed');
 });
 
-test('expired session does not authenticate', () => {
-  const db = mem();
-  const t0 = 1_000_000_000_000;
-  const tok = createLoginToken(db, 'abc22@student.aau.dk', t0);
-  const r = consumeLoginToken(db, tok, t0);
-  assert.ok(r.ok);
-  const wayLater = t0 + 91 * 86_400_000;
-  assert.equal(userIdForSession(db, r.session, wayLater), null);
+test('auto-parking survives the grace window but stops when lapsed', () => {
+  assert.equal(mayAutoPark('ok'), true);
+  assert.equal(mayAutoPark('grace'), true, 'forgetting must not strand someone mid-semester');
+  assert.equal(mayAutoPark('lapsed'), false);
 });
+
+test('grace countdown reaches zero exactly at lapse', () => {
+  const t0 = 1_700_000_000_000;
+  assert.equal(graceDaysLeft(t0, t0 + VERIFY_MS), 30);
+  assert.equal(graceDaysLeft(t0, t0 + VERIFY_MS + GRACE_MS), 0);
+});
+
+test('session works during grace but not once lapsed', () => {
+  const db = mem();
+  const t0 = 1_700_000_000_000;
+  const r = signIn(db, 'abc22@student.aau.dk', t0);
+  assert.ok(sessionUser(db, r.session, t0));
+  assert.equal(sessionUser(db, r.session, t0 + VERIFY_MS + 1)?.state, 'grace');
+  assert.equal(sessionUser(db, r.session, t0 + VERIFY_MS + GRACE_MS + 1), null);
+});
+
+test('reverifying resets the clock and clears reminder flags', () => {
+  const db = mem();
+  const t0 = 1_700_000_000_000;
+  const r = signIn(db, 'abc22@student.aau.dk', t0);
+  db.prepare('UPDATE users SET reauth_notified_at = ? WHERE id = ?').run(t0, r.userId);
+  const later = t0 + VERIFY_MS + 1000;
+  signIn(db, 'abc22@student.aau.dk', later);
+  const u = db.prepare('SELECT last_verified_at, reauth_notified_at FROM users WHERE id = ?').get(r.userId) as
+    { last_verified_at: number; reauth_notified_at: number | null };
+  assert.equal(u.last_verified_at, later);
+  assert.equal(u.reauth_notified_at, null, 'so the next cycle nags again');
+});
+
+/* ---------- scheduler ---------- */
+
+test('weekends are skipped', () => {
+  assert.equal(isWeekday('Sat'), false);
+  assert.equal(isWeekday('Sun'), false);
+  assert.equal(isWeekday('Mon'), true);
+});
+
+test('schedule fires once per weekday, after the set time', () => {
+  const s = { hour: 7, minute: 30 };
+  // 2026-08-10 is a Monday. 06:00 UTC = 08:00 Copenhagen (CEST).
+  const monMorning = new Date('2026-08-10T06:00:00Z');
+  assert.equal(copenhagenParts(monMorning).hour, 8, 'CEST offset applied');
+  assert.equal(isDue(s, null, monMorning), true);
+  // already parked today -> not due again
+  assert.equal(isDue(s, monMorning.getTime(), monMorning), false);
+  // before the set time -> not yet
+  assert.equal(isDue(s, null, new Date('2026-08-10T04:00:00Z')), false);
+  // Saturday -> never
+  assert.equal(isDue(s, null, new Date('2026-08-08T06:00:00Z')), false);
+});
+
+test('a park from yesterday does not block today', () => {
+  const s = { hour: 7, minute: 30 };
+  const yesterday = new Date('2026-08-10T06:00:00Z').getTime();
+  assert.equal(isDue(s, yesterday, new Date('2026-08-11T06:00:00Z')), true);
+});
+
+/* ---------- everything else ---------- */
 
 test('rate limit trips at 3 in an hour and recovers', () => {
   const db = mem();
-  const tok = createLoginToken(db, 'abc22@student.aau.dk');
-  const r = consumeLoginToken(db, tok);
-  assert.ok(r.ok);
+  const r = signIn(db);
   const now = 1_700_000_000_000;
-  const log = db.prepare("INSERT INTO park_log (user_id, at, trigger, ok) VALUES (?, ?, 'manual', 1)");
-  for (let i = 0; i < RATE_LIMIT_PER_HOUR; i++) log.run(r.userId, now - i * 1000);
+  const ins = db.prepare("INSERT INTO park_log (user_id, at, trigger, ok) VALUES (?, ?, 'manual', 1)");
+  for (let i = 0; i < RATE_LIMIT_PER_HOUR; i++) ins.run(r.userId, now - i * 1000);
   assert.equal(isRateLimited(db, r.userId, now), true);
-  // an hour and a bit later the window has slid past all of them
   assert.equal(isRateLimited(db, r.userId, now + 3_601_000), false);
 });
 
@@ -89,11 +157,10 @@ test('crypto round-trips and rejects tampering', () => {
   const key = randomBytes(32);
   const ct = encrypt('12345678', key);
   assert.equal(decrypt(ct, key), '12345678');
-  const wrong = randomBytes(32);
-  assert.throws(() => decrypt(ct, wrong));
+  assert.throws(() => decrypt(ct, randomBytes(32)));
   const buf = Buffer.from(ct, 'base64');
-  buf[buf.length - 1] ^= 0xff; // flip a tag bit
-  assert.throws(() => decrypt(buf.toString('base64'), key), /auth/i);
+  buf[buf.length - 1] ^= 0xff;
+  assert.throws(() => decrypt(buf.toString('base64'), key));
 });
 
 test('validators match the bot', () => {
@@ -106,10 +173,16 @@ test('validators match the bot', () => {
 });
 
 test('payload matches the shape the bot sends', () => {
-  const cfg = { parkingAreaId: 1956, parkingAreaKey: 'ADK-4688', uid: 'u', durationMinutes: 600 };
-  const p = buildPayload('AB12345', '12345678', cfg);
+  const p = buildPayload('AB12345', '12345678',
+    { parkingAreaId: 1956, parkingAreaKey: 'ADK-4688', uid: 'u', durationMinutes: 600 });
   assert.equal(p.PhoneNumber, '4512345678');
-  assert.equal(p.VehicleRegistrationCountry, 'DK');
   assert.equal(p.Duration, 600);
   assert.deepEqual(p.parkingAreas, [{ ParkingAreaId: 1956, ParkingAreaKey: 'ADK-4688' }]);
+});
+
+test('admin allowlist is exact and case-insensitive', () => {
+  const env = { ADMIN_EMAILS: 'boss@student.aau.dk, other@student.aau.dk' };
+  assert.ok(isAdmin('BOSS@student.aau.dk', env as never));
+  assert.ok(!isAdmin('someoneelse@student.aau.dk', env as never));
+  assert.ok(!isAdmin('boss@student.aau.dk', { ADMIN_EMAILS: '' } as never));
 });

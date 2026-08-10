@@ -1,9 +1,9 @@
 import type Database from 'better-sqlite3';
 import { newToken, hashToken } from './crypto.ts';
 import { isStudentEmail, normalizeEmail } from './validate.ts';
+import { SESSION_TTL_MS, verificationState, type VerificationState } from './verification.ts';
 
 export const LOGIN_TTL_MINUTES = 15;
-const SESSION_TTL_DAYS = 90;
 
 export class NotAStudentError extends Error {
   constructor() {
@@ -13,7 +13,7 @@ export class NotAStudentError extends Error {
 
 /**
  * Issue a single-use login token. Returns the raw token for the email body;
- * only its hash is persisted.
+ * only its hash is persisted, so a database leak yields nothing usable.
  */
 export function createLoginToken(db: Database.Database, rawEmail: string, now = Date.now()): string {
   const email = normalizeEmail(rawEmail);
@@ -28,12 +28,12 @@ export function createLoginToken(db: Database.Database, rawEmail: string, now = 
 }
 
 export type ConsumeResult =
-  | { ok: true; userId: number; session: string; claimedDiscordRecord: boolean }
+  | { ok: true; userId: number; session: string; isNew: boolean }
   | { ok: false; reason: 'invalid' | 'expired' | 'used' };
 
 /**
- * Redeem a login token: marks it used, creates the account on first sign-in,
- * and adopts a migrated RustBot record if one is waiting for this email.
+ * Redeem a login token. Creates the account on first sign-in and, either way,
+ * stamps last_verified_at — this is what restarts the 90-day reverify clock.
  */
 export function consumeLoginToken(
   db: Database.Database,
@@ -51,66 +51,107 @@ export function consumeLoginToken(
   if (row.expires_at < now) return { ok: false, reason: 'expired' };
 
   const tx = db.transaction(() => {
-    // Single-use is enforced by the WHERE used_at IS NULL guard, so two
-    // simultaneous redemptions cannot both succeed.
+    // The used_at IS NULL guard is what makes this single-use even if two
+    // requests redeem the same link simultaneously.
     const marked = db
       .prepare('UPDATE login_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL')
       .run(now, row.token_hash);
     if (marked.changes !== 1) return null;
 
-    let user = db.prepare('SELECT id FROM users WHERE email = ?').get(row.email) as
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(row.email) as
       | { id: number }
       | undefined;
-    let claimed = false;
 
-    if (!user) {
-      // A migrated record parked under a placeholder email claims this account.
-      const pending = db
-        .prepare('SELECT id FROM users WHERE discord_id IS NOT NULL AND email = ?')
-        .get(row.email) as { id: number } | undefined;
-      if (pending) {
-        user = pending;
-        claimed = true;
-      } else {
-        const ins = db
-          .prepare('INSERT INTO users (email, created_at) VALUES (?, ?)')
-          .run(row.email, now);
-        user = { id: Number(ins.lastInsertRowid) };
-      }
+    let userId: number;
+    let isNew = false;
+    if (existing) {
+      userId = existing.id;
+      db.prepare(
+        'UPDATE users SET last_verified_at = ?, reauth_notified_at = NULL, lapsed_notified_at = NULL WHERE id = ?',
+      ).run(now, userId);
+    } else {
+      const ins = db
+        .prepare('INSERT INTO users (email, created_at, last_verified_at) VALUES (?, ?, ?)')
+        .run(row.email, now, now);
+      userId = Number(ins.lastInsertRowid);
+      isNew = true;
     }
 
     const session = newToken();
     db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
       hashToken(session),
-      user.id,
-      now + SESSION_TTL_DAYS * 86_400_000,
+      userId,
+      now + SESSION_TTL_MS,
     );
-    return { userId: user.id, session, claimed };
+    return { userId, session, isNew };
   });
 
   const out = tx();
   if (!out) return { ok: false, reason: 'used' };
-  return { ok: true, userId: out.userId, session: out.session, claimedDiscordRecord: out.claimed };
+  return { ok: true, userId: out.userId, session: out.session, isNew: out.isNew };
 }
 
-export function userIdForSession(
+export type SessionUser = {
+  id: number;
+  email: string;
+  phone_enc: string | null;
+  plate_enc: string | null;
+  last_verified_at: number;
+  state: VerificationState;
+};
+
+/**
+ * Resolve a session cookie. A lapsed student is NOT returned as authenticated —
+ * they must click a fresh link — but nothing of theirs has been deleted.
+ */
+export function sessionUser(
   db: Database.Database,
   session: string | undefined,
   now = Date.now(),
-): number | null {
+): SessionUser | null {
   if (!session) return null;
   const row = db
-    .prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?')
-    .get(hashToken(session)) as { user_id: number; expires_at: number } | undefined;
+    .prepare(
+      `SELECT u.id, u.email, u.phone_enc, u.plate_enc, u.last_verified_at, s.expires_at
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?`,
+    )
+    .get(hashToken(session)) as
+    | {
+        id: number;
+        email: string;
+        phone_enc: string | null;
+        plate_enc: string | null;
+        last_verified_at: number;
+        expires_at: number;
+      }
+    | undefined;
+
   if (!row || row.expires_at < now) return null;
-  return row.user_id;
+  const state = verificationState(row.last_verified_at, now);
+  if (state === 'lapsed') return null;
+  return {
+    id: row.id,
+    email: row.email,
+    phone_enc: row.phone_enc,
+    plate_enc: row.plate_enc,
+    last_verified_at: row.last_verified_at,
+    state,
+  };
 }
 
 export function destroySession(db: Database.Database, session: string): void {
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(session));
 }
 
-/** Housekeeping; cheap enough to run on an interval. */
+export function isAdmin(email: string, env = process.env): boolean {
+  const list = (env.ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return list.includes(email.toLowerCase());
+}
+
 export function purgeExpired(db: Database.Database, now = Date.now()): void {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
   db.prepare('DELETE FROM login_tokens WHERE expires_at < ?').run(now - 86_400_000);

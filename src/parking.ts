@@ -19,6 +19,12 @@ export type ParkingAreaConfig = {
   uid: string;
   /** Minutes. The bot used 600 (10h). */
   durationMinutes: number;
+  /**
+   * Set PARKING_DRY_RUN=1 to log instead of calling upstream. Every registration
+   * is a real one against a real parking area, so testing with a made-up plate
+   * would create real permits — dev and staging must run with this on.
+   */
+  dryRun?: boolean;
 };
 
 export function areaConfigFromEnv(env = process.env): ParkingAreaConfig {
@@ -32,6 +38,7 @@ export function areaConfigFromEnv(env = process.env): ParkingAreaConfig {
     parkingAreaKey: need('PARKING_AREA_KEY'),
     uid: need('PARKING_UID'),
     durationMinutes: Number(env.PARKING_DURATION_MINUTES ?? 600),
+    dryRun: env.PARKING_DRY_RUN === '1',
   };
 }
 
@@ -56,6 +63,10 @@ export async function registerParking(
   cfg: ParkingAreaConfig,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ParkResult> {
+  if (cfg.dryRun) {
+    console.log(`[dry-run] would register ${plate} for ${cfg.durationMinutes} min — no request sent`);
+    return { ok: true };
+  }
   let res: Response;
   try {
     res = await fetchImpl(ENDPOINT, {
