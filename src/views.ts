@@ -88,6 +88,26 @@ export function loginPage(msg?: string, error?: string): string {
   );
 }
 
+/**
+ * The landing page for a magic link. Deliberately a form: mail scanners fetch
+ * the URL to check it, and if that GET logged you in it would spend the token
+ * before you ever clicked. The button below is what actually signs you in.
+ */
+export function confirmPage(token: string, email: string): string {
+  return page(
+    'Bekræft login — parkering',
+    `<h1>Log ind</h1>
+     <div class="card">
+       <p>Du er ved at logge ind som <strong>${esc(email)}</strong>.</p>
+       <form method="post" action="/auth">
+         <input type="hidden" name="token" value="${esc(token)}">
+         <button type="submit">Log ind</button>
+       </form>
+       <p class="mut">Linket kan kun bruges én gang.</p>
+     </div>`,
+  );
+}
+
 function dayPicker(slots: Slot[]): string {
   const by = new Map(slots.map((s) => [s.weekday, s]));
   const rows = WEEKDAYS.map((name, i) => {

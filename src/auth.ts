@@ -27,9 +27,35 @@ export function createLoginToken(db: Database.Database, rawEmail: string, now = 
   return token;
 }
 
+export type TokenProblem = 'invalid' | 'expired' | 'used';
+
 export type ConsumeResult =
   | { ok: true; userId: number; session: string; isNew: boolean }
-  | { ok: false; reason: 'invalid' | 'expired' | 'used' };
+  | { ok: false; reason: TokenProblem };
+
+/**
+ * Check a token WITHOUT spending it.
+ *
+ * Mail security scanners (AAU runs Microsoft Safe Links) fetch every URL in a
+ * message to detonate it, typically within seconds of delivery. If GET /auth
+ * consumed the token, the scanner would burn it and the student would always
+ * arrive at "already used" — which is exactly what happened. So GET only peeks
+ * and renders a confirm button; the POST behind that button spends the token.
+ * Scanners follow links, not form submissions.
+ */
+export function peekLoginToken(
+  db: Database.Database,
+  token: string,
+  now = Date.now(),
+): { ok: true; email: string } | { ok: false; reason: TokenProblem } {
+  const row = db
+    .prepare('SELECT email, expires_at, used_at FROM login_tokens WHERE token_hash = ?')
+    .get(hashToken(token)) as { email: string; expires_at: number; used_at: number | null } | undefined;
+  if (!row) return { ok: false, reason: 'invalid' };
+  if (row.used_at !== null) return { ok: false, reason: 'used' };
+  if (row.expires_at < now) return { ok: false, reason: 'expired' };
+  return { ok: true, email: row.email };
+}
 
 /**
  * Redeem a login token. Creates the account on first sign-in and, either way,

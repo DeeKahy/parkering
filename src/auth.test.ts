@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { openDb, isRateLimited, RATE_LIMIT_PER_HOUR, replaceSlots, slotsFor } from './db.ts';
 import {
-  createLoginToken, consumeLoginToken, sessionUser, isAdmin,
+  createLoginToken, consumeLoginToken, peekLoginToken, sessionUser, isAdmin,
   NotAStudentError, LOGIN_TTL_MINUTES,
 } from './auth.ts';
 import { isStudentEmail, isValidDanishPhone, isValidDanishPlate } from './validate.ts';
@@ -204,4 +204,33 @@ test('admin allowlist is exact and case-insensitive', () => {
   assert.ok(isAdmin('BOSS@student.aau.dk', env as never));
   assert.ok(!isAdmin('someoneelse@student.aau.dk', env as never));
   assert.ok(!isAdmin('boss@student.aau.dk', { ADMIN_EMAILS: '' } as never));
+});
+
+test('a link scanner peeking at the URL does not spend the token', () => {
+  const db = mem();
+  const tok = createLoginToken(db, 'abc22@student.aau.dk');
+  // Microsoft Safe Links fetches the URL seconds after delivery
+  const scan = peekLoginToken(db, tok);
+  assert.ok(scan.ok);
+  assert.equal(scan.email, 'abc22@student.aau.dk');
+  const scanAgain = peekLoginToken(db, tok);
+  assert.ok(scanAgain.ok, 'repeated scans still leave it usable');
+  // the student finally clicks
+  assert.ok(consumeLoginToken(db, tok).ok);
+  // and only now is it spent
+  const after = peekLoginToken(db, tok);
+  assert.ok(!after.ok);
+  assert.equal(after.reason, 'used');
+});
+
+test('peek reports expiry and unknown tokens without consuming', () => {
+  const db = mem();
+  const t0 = 1_700_000_000_000;
+  const tok = createLoginToken(db, 'abc22@student.aau.dk', t0);
+  const late = peekLoginToken(db, tok, t0 + (LOGIN_TTL_MINUTES + 1) * 60_000);
+  assert.ok(!late.ok);
+  assert.equal(late.reason, 'expired');
+  const bogus = peekLoginToken(db, 'nope');
+  assert.ok(!bogus.ok);
+  assert.equal(bogus.reason, 'invalid');
 });

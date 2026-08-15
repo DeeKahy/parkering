@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { openDb, slotsFor, replaceSlots, WEEKDAYS } from './db.ts';
 import { encrypt, decrypt } from './crypto.ts';
 import {
-  createLoginToken, consumeLoginToken, sessionUser, destroySession,
+  createLoginToken, consumeLoginToken, peekLoginToken, sessionUser, destroySession,
   isAdmin, purgeExpired, NotAStudentError, LOGIN_TTL_MINUTES,
 } from './auth.ts';
 import { isValidDanishPhone, isValidDanishPlate, isValidTime } from './validate.ts';
@@ -15,7 +15,7 @@ import { configureVapid, saveSubscription } from './push.ts';
 import { verificationState, VERIFY_DAYS, GRACE_DAYS } from './verification.ts';
 import { UpstreamQueue, throttleFromEnv } from './throttle.ts';
 import { ParkService } from './parkservice.ts';
-import { loginPage, dashboard, adminPage, page, type AdminRow } from './views.ts';
+import { loginPage, dashboard, adminPage, confirmPage, page, type AdminRow } from './views.ts';
 import { startScheduler } from './scheduler.ts';
 
 const PORT = Number(process.env.PORT ?? 8120);
@@ -82,14 +82,30 @@ app.post('/login', async (c) => {
   return c.html(loginPage(`Vi har sendt et link til ${email}. Det virker i ${LOGIN_TTL_MINUTES} minutter.`));
 });
 
+const TOKEN_PROBLEM = {
+  invalid: 'Linket er ugyldigt.',
+  expired: 'Linket er udløbet.',
+  used: 'Linket er allerede brugt.',
+} as const;
+
+/**
+ * Peek only — see peekLoginToken. AAU's mail scanner fetches this URL within
+ * seconds of delivery, so consuming here would spend the token before the
+ * student ever clicked.
+ */
 app.get('/auth', (c) => {
   const token = c.req.query('token');
   if (!token) return c.redirect('/login');
+  const p = peekLoginToken(db, token);
+  if (!p.ok) return c.html(loginPage(undefined, `${TOKEN_PROBLEM[p.reason]} Bed om et nyt herunder.`));
+  return c.html(confirmPage(token, p.email));
+});
+
+app.post('/auth', async (c) => {
+  const f = await c.req.parseBody();
+  const token = String(f.token ?? '');
   const r = consumeLoginToken(db, token);
-  if (!r.ok) {
-    const msg = { invalid: 'Linket er ugyldigt.', expired: 'Linket er udløbet.', used: 'Linket er allerede brugt.' }[r.reason];
-    return c.html(loginPage(undefined, `${msg} Bed om et nyt herunder.`));
-  }
+  if (!r.ok) return c.html(loginPage(undefined, `${TOKEN_PROBLEM[r.reason]} Bed om et nyt herunder.`));
   setCookie(c, COOKIE, r.session, {
     httpOnly: true, secure: SECURE, sameSite: 'Lax', path: '/',
     maxAge: (VERIFY_DAYS + GRACE_DAYS) * 86_400,
