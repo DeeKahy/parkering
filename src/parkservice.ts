@@ -14,7 +14,7 @@ export type ParkOutcome =
 
 /**
  * The single door to the parking API. Routes, the scheduler and the admin bulk
- * action all call parkUser — none of them touch registerParking, so the queue
+ * action all call parkUser, none of them touch registerParking, so the queue
  * and the caps cannot be bypassed by adding a caller later.
  */
 export class ParkService {

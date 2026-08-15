@@ -7,7 +7,7 @@ import { graceDaysLeft } from './verification.ts';
  *
  *  - iOS only delivers push to web apps added to the Home Screen, and only ever
  *    prompts for permission from a real user gesture. Both are Apple's rules, so
- *    the setup flow asks explicitly rather than prompting on load — which is also
+ *    the setup flow asks explicitly rather than prompting on load, which is also
  *    what we want, since a cold prompt gets blocked reflexively.
  *  - EU delivery is fine: Apple reversed the DMA-driven removal of Home Screen
  *    web apps in March 2024.
@@ -43,7 +43,7 @@ export function saveSubscription(
 
 /**
  * Send to every live subscription for a user. Push services return 404/410 for
- * subscriptions that are gone for good (app deleted, browser data cleared) —
+ * subscriptions that are gone for good (app deleted, browser data cleared) -
  * those get pruned so they do not accumulate forever.
  */
 export async function sendToUser(
@@ -82,8 +82,8 @@ export async function sendToUser(
 
 export function parkSuccessPush(plate: string, hours: number): PushPayload {
   return {
-    title: 'Parkering registreret',
-    body: `${plate} er registreret i ${hours} timer. Tjek din SMS for bekræftelse.`,
+    title: 'Parking registered',
+    body: `${plate} is registered for ${hours} hours. Check your SMS for confirmation.`,
     tag: 'park-result',
     url: '/',
   };
@@ -91,8 +91,8 @@ export function parkSuccessPush(plate: string, hours: number): PushPayload {
 
 export function parkFailurePush(plate: string): PushPayload {
   return {
-    title: 'Parkering mislykkedes',
-    body: `${plate} blev ikke registreret. Åbn siden og prøv igen.`,
+    title: 'Parking failed',
+    body: `${plate} was not registered. Open the site and try again.`,
     tag: 'park-result',
     url: '/',
   };
@@ -101,8 +101,8 @@ export function parkFailurePush(plate: string): PushPayload {
 export function reauthPush(lastVerifiedAt: number, now = Date.now()): PushPayload {
   const days = graceDaysLeft(lastVerifiedAt, now);
   return {
-    title: 'Bekræft at du stadig er studerende',
-    body: `Log ind igen for at fortsætte. Automatisk parkering stopper om ${days} dage.`,
+    title: 'Confirm you are still a student',
+    body: `Sign in again to carry on. Automatic parking stops in ${days} days.`,
     tag: 'reauth',
     url: '/login',
   };
@@ -110,8 +110,8 @@ export function reauthPush(lastVerifiedAt: number, now = Date.now()): PushPayloa
 
 export function lapsedPush(): PushPayload {
   return {
-    title: 'Automatisk parkering er stoppet',
-    body: 'Din bekræftelse er udløbet. Log ind for at starte den igen — dine oplysninger er gemt.',
+    title: 'Automatic parking has stopped',
+    body: 'Your confirmation expired. Sign in to start it again. Nothing of yours was deleted.',
     tag: 'reauth',
     url: '/login',
   };

@@ -3,7 +3,7 @@
  *
  * This mirrors what RustBot's park.rs already does. Two things to keep in mind:
  *
- *  1. The endpoint takes no credentials — the ParkingAreaKey/UId pair is a fixed
+ *  1. The endpoint takes no credentials, the ParkingAreaKey/UId pair is a fixed
  *     kiosk identity. Verifying students in front of it is a policy control on
  *     *this* app, not on the parking service.
  *  2. Because of (1), this module must only ever be called server-side, from a
@@ -22,7 +22,7 @@ export type ParkingAreaConfig = {
   /**
    * Set PARKING_DRY_RUN=1 to log instead of calling upstream. Every registration
    * is a real one against a real parking area, so testing with a made-up plate
-   * would create real permits — dev and staging must run with this on.
+   * would create real permits, dev and staging must run with this on.
    */
   dryRun?: boolean;
 };
@@ -64,7 +64,7 @@ export async function registerParking(
   fetchImpl: typeof fetch = fetch,
 ): Promise<ParkResult> {
   if (cfg.dryRun) {
-    console.log(`[dry-run] would register ${plate} for ${cfg.durationMinutes} min — no request sent`);
+    console.log(`[dry-run] would register ${plate} for ${cfg.durationMinutes} min, no request sent`);
     return { ok: true };
   }
   let res: Response;

@@ -25,7 +25,7 @@ export function copenhagenParts(at: Date): { weekday: number; hour: number; minu
  * Due when today matches the slot's weekday, the wall clock has reached its
  * time, and it has not already fired today. Comparing "at or past" rather than
  * "equals" means a restart mid-morning still parks people instead of skipping
- * them — the bot needed a separate missed-request recovery path for this.
+ * them, the bot needed a separate missed-request recovery path for this.
  */
 export function isDue(
   slot: { weekday: number; hour: number; minute: number },
@@ -63,7 +63,7 @@ export async function tick(
     if (!isDue(r, r.last_parked, now)) continue;
 
     // Stamped before the call so a crash mid-request cannot re-fire this slot
-    // on the next tick — at most one attempt per day per slot, never a loop.
+    // on the next tick, at most one attempt per day per slot, never a loop.
     db.prepare('UPDATE schedule_slots SET last_parked = ? WHERE user_id = ? AND weekday = ?')
       .run(now.getTime(), r.user_id, r.weekday);
 

@@ -43,14 +43,14 @@ export function mailerFromEnv(env = process.env): Mailer {
 
 export function magicLinkEmail(link: string, ttlMinutes: number): { subject: string; text: string } {
   return {
-    subject: 'Din login-nøgle til parkering',
+    subject: 'Your sign-in link for parking',
     text: [
-      'Klik på linket for at logge ind:',
+      'Open this link and press Sign in:',
       '',
       link,
       '',
-      `Linket virker i ${ttlMinutes} minutter og kan kun bruges én gang.`,
-      'Hvis du ikke har bedt om at logge ind, kan du ignorere denne mail.',
+      `The link works for ${ttlMinutes} minutes and can only be used once.`,
+      'If you did not ask to sign in, you can ignore this email.',
     ].join('\n'),
   };
 }

@@ -89,7 +89,7 @@ export function openDb(path: string): Database.Database {
   return db;
 }
 
-export const WEEKDAYS = ['Mandag', 'Tirsdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lørdag', 'Søndag'];
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 export type Slot = { weekday: number; hour: number; minute: number; last_parked: number | null };
 

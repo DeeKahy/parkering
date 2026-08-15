@@ -2,14 +2,14 @@ import type Database from 'better-sqlite3';
 
 /**
  * Every upstream parking call in this process goes through one queue. Nothing
- * else is allowed to call registerParking directly — that is the whole point.
+ * else is allowed to call registerParking directly, that is the whole point.
  *
  * Three independent brakes, so a bug in one does not let a burst through:
  *
- *   1. Serialization  — exactly one request in flight, ever.
- *   2. Spacing        — a minimum gap between consecutive requests.
- *   3. Global caps    — hard ceilings per hour and per day, counted from
- *                       park_log so they survive a restart.
+ *   1. Serialization: exactly one request in flight, ever.
+ *   2. Spacing: a minimum gap between consecutive requests.
+ *   3. Global caps: hard ceilings per hour and per day, counted from park_log
+ *      so they survive a restart.
  *
  * The per-user 3/hour limit still applies on top, at the call site.
  *
@@ -68,7 +68,7 @@ export class UpstreamQueue {
 
   /**
    * Queue one upstream call. Resolves with the job's result, or with a denial if
-   * a global cap is hit — checked at execution time, not enqueue time, so a
+   * a global cap is hit, checked at execution time, not enqueue time, so a
    * large batch stops partway instead of being waved through on a stale count.
    */
   enqueue<T>(job: () => Promise<T>): Promise<T | Denied> {

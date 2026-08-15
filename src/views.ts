@@ -20,6 +20,7 @@ input,select{width:100%;padding:.6rem;font-size:1rem;border:1px solid var(--line
 button{width:100%;padding:.7rem;font-size:1rem;font-weight:600;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer;margin-top:.75rem}
 button.sec{background:transparent;color:var(--fg);border:1px solid var(--line)}
 button.danger{background:var(--bad)}
+button:disabled{opacity:.45;cursor:not-allowed}
 .mut{color:var(--mut);font-size:.85rem}
 .warn{border-left:3px solid var(--bad)}
 .notice{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;padding:.8rem;font-size:.88rem}
@@ -28,7 +29,7 @@ td,th{text-align:left;padding:.4rem .35rem;border-bottom:1px solid var(--line);w
 th{color:var(--mut);font-weight:600}
 .wrap{overflow-x:auto}
 a{color:var(--acc)}
-.day{display:grid;grid-template-columns:1.4rem 5.5rem 1fr;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}
+.day{display:grid;grid-template-columns:1.4rem 6rem 1fr;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}
 .day:last-child{border-bottom:0}
 .day input[type=checkbox]{width:1.1rem;height:1.1rem;margin:0}
 .day input[type=time]{padding:.35rem}
@@ -40,7 +41,7 @@ a{color:var(--acc)}
 `;
 
 export function page(title: string, body: string, wide = false): string {
-  return `<!doctype html><html lang="da"><head>
+  return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f6feb">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -50,60 +51,102 @@ export function page(title: string, body: string, wide = false): string {
 }
 
 /**
- * Shown before anyone types an address. The operator sees every field stored
+ * Shown before anyone types an address. The operator can see every field stored
  * here, and students are told so plainly rather than in a buried policy.
  */
 export const DISCLOSURE = `
 <div class="notice">
-  <strong>Læs dette før du opretter dig</strong>
+  <strong>Read this before you sign up</strong>
   <p style="margin:.5rem 0 0">
-    Administratoren af denne side kan se <strong>alt</strong> hvad der er gemt om dig:
-    din e-mailadresse, dit telefonnummer, din nummerplade, og hvornår du har
-    registreret parkering. Det er nødvendigt for at kunne drive og administrere
-    tjenesten og hjælpe dig, hvis noget går galt.
+    The administrator of this site can see <strong>everything</strong> stored about you:
+    your email address, your phone number, your number plate, and every time you
+    have registered parking. This is needed to run the service and to help you
+    if something goes wrong.
   </p>
   <p style="margin:.5rem 0 0">
-    Hvis universitetet eller parkeringsselskabet beder om oplysninger, bliver de
-    udleveret. Opret dig kun, hvis det er i orden med dig.
+    If the university or the parking company asks for information, it will be
+    handed over. Only sign up if you are comfortable with that.
   </p>
 </div>`;
 
-export function loginPage(msg?: string, error?: string): string {
+export function loginPage(error?: string): string {
   return page(
-    'Log ind — parkering',
-    `<h1>Parkering</h1>
+    'Sign in - Parking',
+    `<h1>Parking</h1>
      ${error ? `<div class="card warn">${esc(error)}</div>` : ''}
-     ${msg ? `<div class="card">${esc(msg)}</div>` : ''}
      <div class="card">
        <form method="post" action="/login">
-         <label for="email">Din studiemail</label>
+         <label for="email">Your student email</label>
          <input id="email" name="email" type="email" required autocapitalize="off"
                 autocomplete="email" placeholder="abc22@student.aau.dk" inputmode="email">
-         <p class="mut">Kun adresser på <code>student.aau.dk</code>. Du får et link — ingen adgangskode.</p>
-         <button type="submit">Send login-link</button>
+         <p class="mut">Only <code>student.aau.dk</code> addresses. You get a link, no password.</p>
+         <button type="submit">Send sign-in link</button>
        </form>
      </div>
      ${DISCLOSURE}
-     <p class="mut">Du skal bekræfte din studiemail igen hver ${VERIFY_DAYS}. dag.</p>`,
+     <p class="mut">You confirm your student email again every ${VERIFY_DAYS} days.</p>`,
   );
 }
 
 /**
- * The landing page for a magic link. Deliberately a form: mail scanners fetch
- * the URL to check it, and if that GET logged you in it would spend the token
+ * After a link is sent there is no email field to retype into. Resending is a
+ * separate button that stays disabled for a cooldown, because every extra
+ * request burns a send from the mail quota and invites people to sit clicking.
+ * The server enforces its own cap regardless of what this page allows.
+ */
+export function linkSentPage(email: string, cooldownSeconds: number): string {
+  return page(
+    'Check your email - Parking',
+    `<h1>Check your email</h1>
+     <div class="card">
+       <p>We sent a sign-in link to <strong>${esc(email)}</strong>.
+       It works for 15 minutes and can only be used once.</p>
+       <p class="mut">Open the email and press <strong>Sign in</strong>. If it is not there in a
+       minute, check your spam folder before asking for another one.</p>
+     </div>
+     <div class="card">
+       <form method="post" action="/login">
+         <input type="hidden" name="email" value="${esc(email)}">
+         <button id="again" type="submit" disabled>Send another link (<span id="left">${cooldownSeconds}</span>s)</button>
+       </form>
+       <p class="mut">Asking for a new link makes the previous one stop working.</p>
+     </div>
+     <script>
+       (function () {
+         var left = ${cooldownSeconds};
+         var btn = document.getElementById('again');
+         var span = document.getElementById('left');
+         var t = setInterval(function () {
+           left--;
+           if (left <= 0) {
+             clearInterval(t);
+             btn.disabled = false;
+             btn.textContent = 'Send another link';
+           } else {
+             span.textContent = left;
+           }
+         }, 1000);
+       })();
+     </script>`,
+  );
+}
+
+/**
+ * The landing page for a sign-in link. Deliberately a form: mail scanners fetch
+ * the URL to check it, and if that GET signed you in it would spend the token
  * before you ever clicked. The button below is what actually signs you in.
  */
 export function confirmPage(token: string, email: string): string {
   return page(
-    'Bekræft login — parkering',
-    `<h1>Log ind</h1>
+    'Confirm sign-in - Parking',
+    `<h1>Sign in</h1>
      <div class="card">
-       <p>Du er ved at logge ind som <strong>${esc(email)}</strong>.</p>
+       <p>You are about to sign in as <strong>${esc(email)}</strong>.</p>
        <form method="post" action="/auth">
          <input type="hidden" name="token" value="${esc(token)}">
-         <button type="submit">Log ind</button>
+         <button type="submit">Sign in</button>
        </form>
-       <p class="mut">Linket kan kun bruges én gang.</p>
+       <p class="mut">This link can only be used once.</p>
      </div>`,
   );
 }
@@ -118,12 +161,12 @@ function dayPicker(slots: Slot[]): string {
       <input type="checkbox" id="d${i}" name="day" value="${i}" ${on ? 'checked' : ''}
              onchange="this.closest('.day').classList.toggle('off', !this.checked)">
       <label for="d${i}" style="margin:0">${name}</label>
-      <input type="time" name="time${i}" value="${time}" aria-label="Tidspunkt ${name}">
+      <input type="time" name="time${i}" value="${time}" aria-label="Time on ${name}">
     </div>`;
   }).join('');
   return `<form method="post" action="/schedule">${rows}
-    <button type="submit">Gem dage og tidspunkter</button>
-    <p class="mut">Fjern fluebenet for at slå en dag fra. Hver dag kan have sit eget tidspunkt.</p>
+    <button type="submit">Save days and times</button>
+    <p class="mut">Untick a day to turn it off. Each day can have its own time.</p>
   </form>`;
 }
 
@@ -140,87 +183,87 @@ export function dashboard(o: {
 }): string {
   const graceBanner =
     o.state === 'grace'
-      ? `<div class="card warn"><strong>Bekræft din studiemail</strong>
-         <p class="mut" style="margin:.4rem 0 0">Din bekræftelse er udløbet. Automatisk parkering
-         stopper om ${graceDaysLeft(o.lastVerifiedAt)} dage, hvis du ikke logger ind igen.</p>
-         <form method="post" action="/reverify"><button type="submit">Send nyt link</button></form></div>`
+      ? `<div class="card warn"><strong>Confirm your student email</strong>
+         <p class="mut" style="margin:.4rem 0 0">Your confirmation has expired. Automatic parking
+         stops in ${graceDaysLeft(o.lastVerifiedAt)} days unless you sign in again.</p>
+         <form method="post" action="/reverify"><button type="submit">Send a new link</button></form></div>`
       : '';
 
   if (!o.plate || !o.phone) {
     return page(
-      'Kom i gang — parkering',
-      `<h1>Kom i gang</h1>${graceBanner}
+      'Get started - Parking',
+      `<h1>Get started</h1>${graceBanner}
        ${o.flash ? `<div class="card">${esc(o.flash)}</div>` : ''}
        <div class="card">
          <div class="step"><span class="num">1</span><div>
-           <strong>Bil og telefon</strong>
-           <p class="mut" style="margin:.2rem 0 0">Gemmes krypteret. Bruges kun til at registrere din parkering.</p>
+           <strong>Car and phone</strong>
+           <p class="mut" style="margin:.2rem 0 0">Stored encrypted. Used only to register your parking.</p>
          </div></div>
          <form method="post" action="/vehicle">
-           <label for="plate">Nummerplade</label>
+           <label for="plate">Number plate</label>
            <input id="plate" name="plate" required autocapitalize="characters" placeholder="AB12345">
-           <label for="phone">Telefonnummer (8 cifre, uden +45)</label>
+           <label for="phone">Phone number (8 digits, no country code)</label>
            <input id="phone" name="phone" required inputmode="numeric" pattern="[0-9]{8}" placeholder="12345678">
-           <button type="submit">Gem og fortsæt</button>
+           <button type="submit">Save and continue</button>
          </form>
        </div>
-       <p class="mut">Bagefter vælger du dage, tidspunkter og notifikationer.</p>`,
+       <p class="mut">Next you pick days, times and notifications.</p>`,
     );
   }
 
   const active = o.slots.length
-    ? `<p>Parkerer automatisk: <strong>${o.slots.map((s) => `${WEEKDAYS[s.weekday]!.slice(0, 3)} ${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`).join(', ')}</strong></p>`
-    : `<p class="mut">Ingen dage valgt — der sker ikke noget automatisk.</p>`;
+    ? `<p>Parking automatically: <strong>${o.slots.map((s) => `${WEEKDAYS[s.weekday]!.slice(0, 3)} ${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`).join(', ')}</strong></p>`
+    : `<p class="mut">No days selected, so nothing happens automatically.</p>`;
 
   return page(
-    'Parkering',
-    `<h1>Parkering</h1>${graceBanner}
+    'Parking',
+    `<h1>Parking</h1>${graceBanner}
      ${o.flash ? `<div class="card">${esc(o.flash)}</div>` : ''}
      <div class="card">
-       <p><strong>${esc(o.plate)}</strong> · +45 ${esc(o.phone)}</p>
-       <form method="post" action="/park"><button type="submit">Parkér nu (10 timer)</button></form>
-       <p class="mut">Højst 3 gange i timen.</p>
-       <details><summary class="mut">Ret bil eller telefon</summary>
+       <p><strong>${esc(o.plate)}</strong> &middot; +45 ${esc(o.phone)}</p>
+       <form method="post" action="/park"><button type="submit">Park now (10 hours)</button></form>
+       <p class="mut">Maximum 3 times per hour.</p>
+       <details><summary class="mut">Change car or phone</summary>
          <form method="post" action="/vehicle">
-           <label for="plate2">Nummerplade</label>
+           <label for="plate2">Number plate</label>
            <input id="plate2" name="plate" required value="${esc(o.plate)}" autocapitalize="characters">
-           <label for="phone2">Telefonnummer</label>
+           <label for="phone2">Phone number</label>
            <input id="phone2" name="phone" required value="${esc(o.phone)}" inputmode="numeric" pattern="[0-9]{8}">
-           <button class="sec" type="submit">Gem</button>
+           <button class="sec" type="submit">Save</button>
          </form>
        </details>
      </div>
      <div class="card">
-       <h2 style="margin-top:0">Dage og tidspunkter</h2>
+       <h2 style="margin-top:0">Days and times</h2>
        ${active}
        ${dayPicker(o.slots)}
      </div>
      ${notificationCard(o.pushConfigured)}
      <div class="card">
-       <p class="mut">Logget ind som ${esc(o.email)}. Bekræftes igen hver ${VERIFY_DAYS}. dag
-       (${GRACE_DAYS} dages frist hvis du glemmer det).</p>
-       ${o.isAdmin ? '<p class="mut"><a href="/admin">Adminpanel</a></p>' : ''}
-       <form method="post" action="/logout"><button class="sec" type="submit">Log ud</button></form>
+       <p class="mut">Signed in as ${esc(o.email)}. Confirmed again every ${VERIFY_DAYS} days,
+       with ${GRACE_DAYS} days of grace if you forget.</p>
+       ${o.isAdmin ? '<p class="mut"><a href="/admin">Admin panel</a></p>' : ''}
+       <form method="post" action="/logout"><button class="sec" type="submit">Sign out</button></form>
      </div>
      ${DISCLOSURE}`,
   );
 }
 
 /**
- * Permission is never requested on load — the button below is the only trigger.
+ * Permission is never requested on load; the button below is the only trigger.
  * iOS additionally refuses push unless the site is on the Home Screen, so that
  * case swaps the button for install instructions.
  */
 function notificationCard(pushConfigured: boolean): string {
   if (!pushConfigured) {
-    return `<div class="card"><h2 style="margin-top:0">Notifikationer</h2>
-      <p class="mut">Ikke aktiveret på serveren endnu.</p></div>`;
+    return `<div class="card"><h2 style="margin-top:0">Notifications</h2>
+      <p class="mut">Not enabled on the server yet.</p></div>`;
   }
   return `<div class="card" id="notif">
-    <h2 style="margin-top:0">Notifikationer</h2>
-    <p class="mut">Få besked når din parkering er registreret — og hvis den mislykkes,
-    så du kan nå at gøre noget ved det. Også en påmindelse når din studiemail skal bekræftes igen.</p>
-    <div id="notif-body"><p class="mut">Indlæser…</p></div>
+    <h2 style="margin-top:0">Notifications</h2>
+    <p class="mut">Get told when your parking is registered, and when it fails, so you have
+    time to do something about it. Also a reminder when your student email needs confirming.</p>
+    <div id="notif-body"><p class="mut">Loading...</p></div>
   </div>
   <script type="module" src="/push.js"></script>`;
 }
@@ -246,9 +289,9 @@ export function adminPage(o: {
         <td>${r.id}</td><td>${esc(r.email)}</td><td>${esc(r.plate)}</td><td>${esc(r.phone)}</td>
         <td>${esc(r.days)}</td>
         <td><span class="pill ${r.state === 'ok' ? 'ok' : 'grace'}">${esc(r.state)}</span></td>
-        <td>${r.parks}${r.fails ? ` <span style="color:var(--bad)">(${r.fails} fejl)</span>` : ''}</td>
+        <td>${r.parks}${r.fails ? ` <span style="color:var(--bad)">(${r.fails} failed)</span>` : ''}</td>
         <td>${esc(r.lastPark)}</td><td>${r.pushSubs}</td>
-        <td>${esc(r.verifiedAt)}</td><td>${esc(r.createdAt)}</td><td>${esc(r.discord_id ?? '—')}</td>
+        <td>${esc(r.verifiedAt)}</td><td>${esc(r.createdAt)}</td><td>${esc(r.discord_id ?? '-')}</td>
       </tr>`,
     )
     .join('');
@@ -256,55 +299,55 @@ export function adminPage(o: {
   const log = o.recent
     .map(
       (l) => `<tr><td>${esc(l.at)}</td><td>${esc(l.email)}</td><td>${esc(l.trigger)}</td>
-        <td>${l.ok ? '<span class="pill ok">ok</span>' : '<span class="pill grace">fejl</span>'}</td>
+        <td>${l.ok ? '<span class="pill ok">ok</span>' : '<span class="pill grace">failed</span>'}</td>
         <td style="white-space:normal">${esc(l.detail ?? '')}</td></tr>`,
     )
     .join('');
 
   return page(
-    'Admin — parkering',
-    `<h1>Adminpanel</h1>
+    'Admin - Parking',
+    `<h1>Admin panel</h1>
      ${o.flash ? `<div class="card">${esc(o.flash)}</div>` : ''}
-     ${o.dryRun ? '<div class="card warn"><strong>TØRKØRSEL AKTIV</strong> — der sendes ingen rigtige forespørgsler til parkerings-API\'et.</div>' : ''}
+     ${o.dryRun ? '<div class="card warn"><strong>DRY RUN ACTIVE</strong>: no real requests are being sent to the parking API.</div>' : ''}
 
      <div class="card">
-       <h2 style="margin-top:0">Forbrug mod parkerings-API'et</h2>
-       <p>Sidste time: <strong>${o.stats.lastHour}</strong> / ${o.stats.maxHour}
-          &nbsp;·&nbsp; sidste døgn: <strong>${o.stats.lastDay}</strong> / ${o.stats.maxDay}
-          &nbsp;·&nbsp; i kø: <strong>${o.stats.queued}</strong></p>
-       <p class="mut">Alle kald går gennem én kø med mindst ${o.stats.spacingMs / 1000} sekunder
-       mellem hver. Rammes loftet, springes resten over — der sendes aldrig en byge.</p>
+       <h2 style="margin-top:0">Parking API usage</h2>
+       <p>Last hour: <strong>${o.stats.lastHour}</strong> / ${o.stats.maxHour}
+          &middot; last 24h: <strong>${o.stats.lastDay}</strong> / ${o.stats.maxDay}
+          &middot; queued: <strong>${o.stats.queued}</strong></p>
+       <p class="mut">Every call goes through one queue with at least ${o.stats.spacingMs / 1000}
+       seconds between them. If a ceiling is hit the rest are skipped, so a burst can never go out.</p>
      </div>
 
      <div class="card">
-       <h2 style="margin-top:0">Parkér alle nu</h2>
-       <p class="mut">Sætter alle med bil og telefon i kø, ét ad gangen med
-       ${o.stats.spacingMs / 1000} sekunders mellemrum. ${o.rows.length} brugere tager ca.
-       ${Math.ceil((o.rows.length * o.stats.spacingMs) / 60000)} minut(ter).
-       Hver bruger tæller mod sin egen grænse på 3 i timen.</p>
+       <h2 style="margin-top:0">Park everyone now</h2>
+       <p class="mut">Queues everyone with a car and phone saved, one at a time,
+       ${o.stats.spacingMs / 1000} seconds apart. ${o.rows.length} users takes about
+       ${Math.ceil((o.rows.length * o.stats.spacingMs) / 60000)} minute(s).
+       Each user still counts against their own limit of 3 per hour.</p>
        <form method="post" action="/admin/park-all"
-             onsubmit="return confirm('Parkér alle ${o.rows.length} brugere nu?')">
-         <button class="danger" type="submit">Parkér alle</button>
+             onsubmit="return confirm('Park all ${o.rows.length} users now?')">
+         <button class="danger" type="submit">Park everyone</button>
        </form>
      </div>
 
      <div class="card wrap">
-       <h2 style="margin-top:0">Brugere (${o.rows.length})</h2>
+       <h2 style="margin-top:0">Users (${o.rows.length})</h2>
        <table>
-         <tr><th>#</th><th>E-mail</th><th>Plade</th><th>Telefon</th><th>Dage</th><th>Status</th>
-             <th>Parkeringer</th><th>Sidst</th><th>Push</th><th>Bekræftet</th><th>Oprettet</th><th>Discord</th></tr>
-         ${rows || '<tr><td colspan="12">Ingen brugere endnu.</td></tr>'}
+         <tr><th>#</th><th>Email</th><th>Plate</th><th>Phone</th><th>Days</th><th>Status</th>
+             <th>Parkings</th><th>Last</th><th>Push</th><th>Confirmed</th><th>Created</th><th>Discord</th></tr>
+         ${rows || '<tr><td colspan="12">No users yet.</td></tr>'}
        </table>
      </div>
 
      <div class="card wrap">
-       <h2 style="margin-top:0">Seneste parkeringer</h2>
+       <h2 style="margin-top:0">Recent parkings</h2>
        <table>
-         <tr><th>Tid</th><th>Bruger</th><th>Udløst af</th><th>Resultat</th><th>Detalje</th></tr>
-         ${log || '<tr><td colspan="5">Ingen endnu.</td></tr>'}
+         <tr><th>Time</th><th>User</th><th>Trigger</th><th>Result</th><th>Detail</th></tr>
+         ${log || '<tr><td colspan="5">Nothing yet.</td></tr>'}
        </table>
      </div>
-     <p class="mut"><a href="/">Tilbage til din egen side</a></p>`,
+     <p class="mut"><a href="/">Back to your own page</a></p>`,
     true,
   );
 }

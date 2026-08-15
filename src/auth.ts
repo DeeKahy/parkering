@@ -5,26 +5,57 @@ import { SESSION_TTL_MS, verificationState, type VerificationState } from './ver
 
 export const LOGIN_TTL_MINUTES = 15;
 
+/** Seconds the resend button stays disabled. Cosmetic; the cap below is real. */
+export const RESEND_COOLDOWN_SECONDS = 60;
+
+/** Hard ceiling on sign-in emails per address per hour. */
+export const MAX_LINKS_PER_HOUR = 3;
+
 export class NotAStudentError extends Error {
   constructor() {
     super('only @student.aau.dk addresses can sign in');
   }
 }
 
+export class TooManyLinksError extends Error {
+  constructor() {
+    super('too many sign-in links requested');
+  }
+}
+
 /**
  * Issue a single-use login token. Returns the raw token for the email body;
  * only its hash is persisted, so a database leak yields nothing usable.
+ *
+ * Two guards, because every send costs a slot in a capped mail quota and a
+ * confused user will happily sit and mash the button:
+ *
+ *  - at most MAX_LINKS_PER_HOUR per address per hour
+ *  - issuing a new token retires any older unused ones for that address, so
+ *    there is never a pile of live links for one mailbox
  */
 export function createLoginToken(db: Database.Database, rawEmail: string, now = Date.now()): string {
   const email = normalizeEmail(rawEmail);
   if (!isStudentEmail(email)) throw new NotAStudentError();
+  if (linksSentRecently(db, email, now) >= MAX_LINKS_PER_HOUR) throw new TooManyLinksError();
+
   const token = newToken();
-  db.prepare('INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)').run(
-    hashToken(token),
-    email,
-    now + LOGIN_TTL_MINUTES * 60_000,
-  );
+  db.transaction(() => {
+    db.prepare('UPDATE login_tokens SET used_at = ? WHERE email = ? AND used_at IS NULL')
+      .run(now, email);
+    db.prepare('INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)')
+      .run(hashToken(token), email, now + LOGIN_TTL_MINUTES * 60_000);
+  })();
   return token;
+}
+
+/** Counts by issue time, which is expiry minus the fixed TTL. */
+export function linksSentRecently(db: Database.Database, rawEmail: string, now = Date.now()): number {
+  const cutoff = now - 3600_000 + LOGIN_TTL_MINUTES * 60_000;
+  const row = db
+    .prepare('SELECT COUNT(*) n FROM login_tokens WHERE email = ? AND expires_at >= ?')
+    .get(normalizeEmail(rawEmail), cutoff) as { n: number };
+  return row.n;
 }
 
 export type TokenProblem = 'invalid' | 'expired' | 'used';
@@ -39,7 +70,7 @@ export type ConsumeResult =
  * Mail security scanners (AAU runs Microsoft Safe Links) fetch every URL in a
  * message to detonate it, typically within seconds of delivery. If GET /auth
  * consumed the token, the scanner would burn it and the student would always
- * arrive at "already used" — which is exactly what happened. So GET only peeks
+ * arrive at "already used", which is exactly what happened. So GET only peeks
  * and renders a confirm button; the POST behind that button spends the token.
  * Scanners follow links, not form submissions.
  */
@@ -59,7 +90,7 @@ export function peekLoginToken(
 
 /**
  * Redeem a login token. Creates the account on first sign-in and, either way,
- * stamps last_verified_at — this is what restarts the 90-day reverify clock.
+ * stamps last_verified_at, this is what restarts the 90-day reverify clock.
  */
 export function consumeLoginToken(
   db: Database.Database,
@@ -127,8 +158,8 @@ export type SessionUser = {
 };
 
 /**
- * Resolve a session cookie. A lapsed student is NOT returned as authenticated —
- * they must click a fresh link — but nothing of theirs has been deleted.
+ * Resolve a session cookie. A lapsed student is NOT returned as authenticated -
+ * they must click a fresh link, but nothing of theirs has been deleted.
  */
 export function sessionUser(
   db: Database.Database,

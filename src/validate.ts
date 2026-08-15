@@ -16,7 +16,7 @@ export function isValidTime(hour: number, minute: number): boolean {
 
 /**
  * Students live on student.aau.dk; staff live on aau.dk. Only students get in,
- * which is the whole point of the rebuild — so the staff domain is NOT accepted.
+ * which is the whole point of the rebuild, so the staff domain is NOT accepted.
  */
 const STUDENT_DOMAIN = 'student.aau.dk';
 

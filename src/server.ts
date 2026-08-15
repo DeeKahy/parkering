@@ -6,7 +6,8 @@ import { openDb, slotsFor, replaceSlots, WEEKDAYS } from './db.ts';
 import { encrypt, decrypt } from './crypto.ts';
 import {
   createLoginToken, consumeLoginToken, peekLoginToken, sessionUser, destroySession,
-  isAdmin, purgeExpired, NotAStudentError, LOGIN_TTL_MINUTES,
+  isAdmin, purgeExpired, NotAStudentError, TooManyLinksError,
+  LOGIN_TTL_MINUTES, RESEND_COOLDOWN_SECONDS,
 } from './auth.ts';
 import { isValidDanishPhone, isValidDanishPlate, isValidTime } from './validate.ts';
 import { areaConfigFromEnv } from './parking.ts';
@@ -15,7 +16,7 @@ import { configureVapid, saveSubscription } from './push.ts';
 import { verificationState, VERIFY_DAYS, GRACE_DAYS } from './verification.ts';
 import { UpstreamQueue, throttleFromEnv } from './throttle.ts';
 import { ParkService } from './parkservice.ts';
-import { loginPage, dashboard, adminPage, confirmPage, page, type AdminRow } from './views.ts';
+import { loginPage, dashboard, adminPage, confirmPage, linkSentPage, page, type AdminRow } from './views.ts';
 import { startScheduler } from './scheduler.ts';
 
 const PORT = Number(process.env.PORT ?? 8120);
@@ -31,13 +32,13 @@ const area = areaConfigFromEnv();
 const throttle = throttleFromEnv();
 const svc = new ParkService(db, key, area, new UpstreamQueue(db, throttle), pushOn);
 
-if (!pushOn) console.warn('VAPID keys absent — push notifications disabled');
-if (area.dryRun) console.warn('PARKING_DRY_RUN=1 — no real parking requests will be sent');
+if (!pushOn) console.warn('VAPID keys absent, push notifications disabled');
+if (area.dryRun) console.warn('PARKING_DRY_RUN=1, no real parking requests will be sent');
 
 const app = new Hono();
 const dec = (v: string | null) => (v ? decrypt(v, key) : null);
 const me = (c: Parameters<typeof getCookie>[0]) => sessionUser(db, getCookie(c, COOKIE));
-const fmt = (t: number | null) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '—');
+const fmt = (t: number | null) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '-');
 
 app.get('/', (c) => {
   const u = me(c);
@@ -61,35 +62,40 @@ app.get('/login', (c) => c.html(loginPage()));
 
 app.post('/login', async (c) => {
   const form = await c.req.parseBody();
-  const email = String(form.email ?? '');
+  const email = String(form.email ?? '').trim().toLowerCase();
   let token: string;
   try {
     token = createLoginToken(db, email);
   } catch (e) {
     if (e instanceof NotAStudentError) {
-      return c.html(loginPage(undefined, 'Kun adresser der ender på @student.aau.dk kan bruges.'));
+      return c.html(loginPage('Only addresses ending in @student.aau.dk can be used.'));
+    }
+    if (e instanceof TooManyLinksError) {
+      return c.html(loginPage(
+        'Too many sign-in links requested for that address. Wait an hour and try again, ' +
+        'or check your inbox for the one already sent.'));
     }
     throw e;
   }
   const { subject, text } = magicLinkEmail(
     `${BASE_URL}/auth?token=${encodeURIComponent(token)}`, LOGIN_TTL_MINUTES);
   try {
-    await mailer(email.trim().toLowerCase(), subject, text);
+    await mailer(email, subject, text);
   } catch (e) {
     console.error('mail send failed:', (e as Error).message);
-    return c.html(loginPage(undefined, 'Kunne ikke sende mailen lige nu. Prøv igen om lidt.'));
+    return c.html(loginPage('Could not send the email right now. Try again shortly.'));
   }
-  return c.html(loginPage(`Vi har sendt et link til ${email}. Det virker i ${LOGIN_TTL_MINUTES} minutter.`));
+  return c.html(linkSentPage(email, RESEND_COOLDOWN_SECONDS));
 });
 
 const TOKEN_PROBLEM = {
-  invalid: 'Linket er ugyldigt.',
-  expired: 'Linket er udløbet.',
-  used: 'Linket er allerede brugt.',
+  invalid: 'That link is not valid.',
+  expired: 'That link has expired.',
+  used: 'That link has already been used.',
 } as const;
 
 /**
- * Peek only — see peekLoginToken. AAU's mail scanner fetches this URL within
+ * Peek only, see peekLoginToken. AAU's mail scanner fetches this URL within
  * seconds of delivery, so consuming here would spend the token before the
  * student ever clicked.
  */
@@ -97,7 +103,7 @@ app.get('/auth', (c) => {
   const token = c.req.query('token');
   if (!token) return c.redirect('/login');
   const p = peekLoginToken(db, token);
-  if (!p.ok) return c.html(loginPage(undefined, `${TOKEN_PROBLEM[p.reason]} Bed om et nyt herunder.`));
+  if (!p.ok) return c.html(loginPage(`${TOKEN_PROBLEM[p.reason]} Ask for a new one below.`));
   return c.html(confirmPage(token, p.email));
 });
 
@@ -105,7 +111,7 @@ app.post('/auth', async (c) => {
   const f = await c.req.parseBody();
   const token = String(f.token ?? '');
   const r = consumeLoginToken(db, token);
-  if (!r.ok) return c.html(loginPage(undefined, `${TOKEN_PROBLEM[r.reason]} Bed om et nyt herunder.`));
+  if (!r.ok) return c.html(loginPage(`${TOKEN_PROBLEM[r.reason]} Ask for a new one below.`));
   setCookie(c, COOKIE, r.session, {
     httpOnly: true, secure: SECURE, sameSite: 'Lax', path: '/',
     maxAge: (VERIFY_DAYS + GRACE_DAYS) * 86_400,
@@ -124,7 +130,7 @@ app.post('/reverify', async (c) => {
   } catch (e) {
     console.error('reverify mail failed:', (e as Error).message);
   }
-  return c.redirect('/?ok=' + encodeURIComponent('Vi har sendt et nyt link til din studiemail.'));
+  return c.redirect('/?ok=' + encodeURIComponent('We sent a new link to your student email.'));
 });
 
 app.post('/vehicle', async (c) => {
@@ -134,13 +140,11 @@ app.post('/vehicle', async (c) => {
   const plate = String(f.plate ?? '').trim().toUpperCase();
   const phone = String(f.phone ?? '').trim();
   if (!isValidDanishPlate(plate) || !isValidDanishPhone(phone)) {
-    return c.html(page('Fejl', `<h1>Ugyldige oplysninger</h1>
-      <p>Nummerpladen skal være 2–10 tegn, og telefonnummeret præcis 8 cifre uden +45.</p>
-      <p><a href="/">Tilbage</a></p>`));
+    return c.html(page('Error', `<h1>Invalid details</h1>\n      <p>The number plate must be 2 to 10 characters, and the phone number exactly 8 digits with no country code.</p>\n      <p><a href="/">Back</a></p>`));
   }
   db.prepare('UPDATE users SET plate_enc = ?, phone_enc = ? WHERE id = ?')
     .run(encrypt(plate, key), encrypt(phone, key), u.id);
-  return c.redirect('/?ok=' + encodeURIComponent('Gemt.'));
+  return c.redirect('/?ok=' + encodeURIComponent('Saved.'));
 });
 
 app.post('/schedule', async (c) => {
@@ -155,13 +159,13 @@ app.post('/schedule', async (c) => {
     if (!Number.isInteger(d) || d < 0 || d > 6) continue;
     const [h, m] = String(f[`time${d}`] ?? '').split(':').map(Number);
     if (h === undefined || m === undefined || !isValidTime(h, m)) {
-      return c.redirect('/?ok=' + encodeURIComponent(`Ugyldigt tidspunkt for ${WEEKDAYS[d]}.`));
+      return c.redirect('/?ok=' + encodeURIComponent(`Invalid time for ${WEEKDAYS[d]}.`));
     }
     slots.push({ weekday: d, hour: h, minute: m });
   }
   replaceSlots(db, u.id, slots);
   return c.redirect('/?ok=' + encodeURIComponent(
-    slots.length ? 'Dage og tidspunkter gemt.' : 'Automatisk parkering slået fra.'));
+    slots.length ? 'Days and times saved.' : 'Automatic parking turned off.'));
 });
 
 app.post('/park', async (c) => {
@@ -169,11 +173,11 @@ app.post('/park', async (c) => {
   if (!u) return c.redirect('/login');
   const outcome = await svc.parkUser(u.id, 'manual');
   const msg = {
-    ok: 'Parkering registreret. Tjek din SMS.',
-    failed: 'Parkeringen mislykkedes. Prøv igen om lidt.',
-    'no-vehicle': 'Du mangler at gemme bil og telefon.',
-    'rate-limited': 'Du kan kun parkere 3 gange i timen. Prøv igen senere.',
-    capped: 'Tjenesten har nået sin grænse lige nu. Prøv igen om lidt.',
+    ok: 'Parking registered. Check your SMS.',
+    failed: 'Parking failed. Try again shortly.',
+    'no-vehicle': 'You still need to save your car and phone.',
+    'rate-limited': 'You can only park 3 times per hour. Try again later.',
+    capped: 'The service has hit its limit right now. Try again shortly.',
   }[outcome];
   return c.redirect('/?ok=' + encodeURIComponent(msg));
 });
@@ -230,12 +234,12 @@ function adminModel(flash?: string) {
     return {
       id: r.id,
       email: r.email,
-      plate: dec(r.plate_enc) ?? '—',
-      phone: dec(r.phone_enc) ?? '—',
+      plate: dec(r.plate_enc) ?? '-',
+      phone: dec(r.phone_enc) ?? '-',
       discord_id: r.discord_id,
       days: slots.length
         ? slots.map((s) => `${WEEKDAYS[s.weekday]!.slice(0, 3)} ${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`).join(', ')
-        : '—',
+        : '-',
       state: verificationState(r.last_verified_at),
       parks: stats.n,
       fails: stats.fails ?? 0,
@@ -276,19 +280,19 @@ function adminModel(flash?: string) {
 app.get('/admin', (c) => {
   const g = requireAdmin(c);
   if (g.kind === 'anon') return c.redirect('/login');
-  if (g.kind === 'forbidden') return c.text('Ikke tilladt', 403);
+  if (g.kind === 'forbidden') return c.text('Not allowed', 403);
   return c.html(adminPage(adminModel(c.req.query('ok') ?? undefined)));
 });
 
 /**
- * Queues everyone with a saved vehicle. Returns immediately — the queue drains
+ * Queues everyone with a saved vehicle. Returns immediately, the queue drains
  * in the background at the configured spacing, so a click can never turn into a
  * burst against the parking API no matter how many users exist.
  */
 app.post('/admin/park-all', (c) => {
   const g = requireAdmin(c);
   if (g.kind === 'anon') return c.redirect('/login');
-  if (g.kind === 'forbidden') return c.text('Ikke tilladt', 403);
+  if (g.kind === 'forbidden') return c.text('Not allowed', 403);
 
   const targets = db
     .prepare('SELECT id FROM users WHERE plate_enc IS NOT NULL AND phone_enc IS NOT NULL ORDER BY id')
@@ -302,7 +306,7 @@ app.post('/admin/park-all', (c) => {
 
   const mins = Math.ceil((targets.length * throttle.minIntervalMs) / 60_000);
   return c.redirect('/admin?ok=' + encodeURIComponent(
-    `${targets.length} brugere sat i kø. Det tager ca. ${mins} minut(ter).`));
+    `${targets.length} users queued. This takes about ${mins} minute(s).`));
 });
 
 /* ---------- PWA assets ---------- */
@@ -351,10 +355,10 @@ function b64(s) {
 }
 
 async function subscribe() {
-  html('<p class="mut">Beder om tilladelse…</p>');
+  html('<p class="mut">Asking for permission...</p>');
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') {
-    html('<p class="mut">Du sagde nej til notifikationer. Du kan slå dem til i browserens indstillinger for denne side.</p>');
+    html('<p class="mut">You declined notifications. You can turn them on in your browser settings for this site.</p>');
     return;
   }
   const reg = await navigator.serviceWorker.register('/sw.js');
@@ -364,25 +368,25 @@ async function subscribe() {
   const res = await fetch('/api/push/subscribe', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sub),
   });
-  html(res.ok ? '<p class="mut">✓ Notifikationer er slået til.</p>'
-              : '<p class="mut">Noget gik galt. Prøv igen.</p>');
+  html(res.ok ? '<p class="mut">Notifications are on.</p>'
+              : '<p class="mut">Something went wrong. Try again.</p>');
 }
 
 if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
   if (isIOS && !installed) {
-    html('<p class="mut">På iPhone og iPad skal siden først lægges på hjemmeskærmen:</p>' +
-         '<p class="mut">Tryk på <strong>Del</strong> nederst i Safari → <strong>Føj til hjemmeskærm</strong>. ' +
-         'Åbn derefter siden derfra, og kom tilbage hertil for at slå notifikationer til.</p>');
+    html('<p class="mut">On iPhone and iPad the site has to be on your Home Screen first:</p>' +
+         '<p class="mut">Tap <strong>Share</strong> at the bottom of Safari, then <strong>Add to Home Screen</strong>. ' +
+         'Open the site from there and come back here to turn notifications on.</p>');
   } else {
-    html('<p class="mut">Din browser understøtter ikke notifikationer.</p>');
+    html('<p class="mut">Your browser does not support notifications.</p>');
   }
 } else if (Notification.permission === 'granted') {
-  html('<p class="mut">✓ Notifikationer er slået til.</p>');
+  html('<p class="mut">Notifications are on.</p>');
 } else if (Notification.permission === 'denied') {
-  html('<p class="mut">Notifikationer er blokeret for denne side. Slå dem til i browserens indstillinger, hvis du vil bruge dem.</p>');
+  html('<p class="mut">Notifications are blocked for this site. Turn them on in your browser settings if you want them.</p>');
 } else {
   const b = document.createElement('button');
-  b.textContent = 'Slå notifikationer til';
+  b.textContent = 'Turn on notifications';
   b.onclick = subscribe;
   box.innerHTML = '';
   box.appendChild(b);

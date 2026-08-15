@@ -4,9 +4,9 @@
  * they simply get nagged. Only after that does automatic parking stop.
  *
  *   day 0        signed in
- *   day 0-90     ok       — nothing happens
- *   day 90-120   grace    — site works, auto-park still runs, push reminders
- *   day 120+     lapsed   — auto-park stops, must click a new link to continue
+ *   day 0-90     ok:     nothing happens
+ *   day 90-120   grace:  site works, auto-park still runs, push reminders
+ *   day 120+     lapsed: auto-park stops, must click a new link to continue
  *
  * Nothing is deleted at any point; a lapsed student picks up where they left off.
  */
@@ -30,7 +30,7 @@ export function verificationState(lastVerifiedAt: number, now = Date.now()): Ver
   return 'lapsed';
 }
 
-/** Auto-parking keeps running through the grace window — that is the point of it. */
+/** Auto-parking keeps running through the grace window, that is the point of it. */
 export function mayAutoPark(state: VerificationState): boolean {
   return state !== 'lapsed';
 }

@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { openDb, isRateLimited, RATE_LIMIT_PER_HOUR, replaceSlots, slotsFor } from './db.ts';
 import {
   createLoginToken, consumeLoginToken, peekLoginToken, sessionUser, isAdmin,
-  NotAStudentError, LOGIN_TTL_MINUTES,
+  NotAStudentError, TooManyLinksError, MAX_LINKS_PER_HOUR, LOGIN_TTL_MINUTES,
 } from './auth.ts';
 import { isStudentEmail, isValidDanishPhone, isValidDanishPlate } from './validate.ts';
 import { encrypt, decrypt } from './crypto.ts';
@@ -233,4 +233,25 @@ test('peek reports expiry and unknown tokens without consuming', () => {
   const bogus = peekLoginToken(db, 'nope');
   assert.ok(!bogus.ok);
   assert.equal(bogus.reason, 'invalid');
+});
+
+test('sign-in links are capped per address per hour', () => {
+  const db = mem();
+  const t0 = 1_700_000_000_000;
+  for (let i = 0; i < MAX_LINKS_PER_HOUR; i++) createLoginToken(db, 'abc22@student.aau.dk', t0 + i);
+  assert.throws(() => createLoginToken(db, 'abc22@student.aau.dk', t0 + 10), TooManyLinksError);
+  // a different student is unaffected
+  assert.doesNotThrow(() => createLoginToken(db, 'zzz99@student.aau.dk', t0 + 10));
+  // and the window slides
+  assert.doesNotThrow(() => createLoginToken(db, 'abc22@student.aau.dk', t0 + 3_600_001));
+});
+
+test('asking for a new link retires the previous one', () => {
+  const db = mem();
+  const first = createLoginToken(db, 'abc22@student.aau.dk');
+  const second = createLoginToken(db, 'abc22@student.aau.dk');
+  const old = peekLoginToken(db, first);
+  assert.ok(!old.ok, 'the older link must stop working');
+  assert.equal(old.reason, 'used');
+  assert.ok(peekLoginToken(db, second).ok);
 });

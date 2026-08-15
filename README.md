@@ -4,7 +4,7 @@ Web replacement for the RustBot Discord parking commands, with student verificat
 
 Students sign in with a magic link sent to their `@student.aau.dk` address, save a
 phone number and plate once, and optionally set a weekday time for automatic
-registration — the same feature set the bot had, minus Discord.
+registration, the same feature set the bot had, minus Discord.
 
 ## Status
 
@@ -14,7 +14,7 @@ Core is in place and tested; HTTP layer and scheduler are next. See the repo iss
 |---|---|
 | Auth | magic link, `@student.aau.dk` only (staff `aau.dk` excluded by design) |
 | Storage | SQLite; phone and plate encrypted at rest (AES-256-GCM) |
-| Migration | reads RustBot's `parking_data.json` directly — same ciphertext format |
+| Migration | reads RustBot's `parking_data.json` directly, same ciphertext format |
 
 ## Why not "sign in with AAU"
 
@@ -27,7 +27,7 @@ without touching the parking code.
 ## A note on what verification does and does not buy
 
 The upstream endpoint (`api.mobile-parking.eu/v10/permit/Tablet/confirm`) takes no
-credentials — the area key and UId are a fixed kiosk identity. Checking that a user
+credentials, the area key and UId are a fixed kiosk identity. Checking that a user
 is a student is a policy control on *this* app; it does not make the underlying
 registration more authorized than the bot's was. Consequently:
 
