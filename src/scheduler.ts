@@ -1,85 +1,75 @@
 import type Database from 'better-sqlite3';
-import { decrypt } from './crypto.ts';
-import { logPark } from './db.ts';
-import { registerParking, type ParkingAreaConfig } from './parking.ts';
-import { sendToUser, parkSuccessPush, parkFailurePush, reauthPush, lapsedPush } from './push.ts';
+import type { ParkService } from './parkservice.ts';
+import { sendToUser, reauthPush, lapsedPush } from './push.ts';
 import { verificationState, mayAutoPark, VERIFY_MS } from './verification.ts';
 
 const TZ = 'Europe/Copenhagen';
+const ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /** Local wall-clock in Copenhagen, which is what students actually set. */
-export function copenhagenParts(at: Date): { weekday: string; hour: number; minute: number; ymd: string } {
+export function copenhagenParts(at: Date): { weekday: number; hour: number; minute: number; ymd: string } {
   const f = new Intl.DateTimeFormat('en-GB', {
     timeZone: TZ, weekday: 'short', hour: '2-digit', minute: '2-digit',
     year: 'numeric', month: '2-digit', day: '2-digit', hour12: false,
   });
   const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
   return {
-    weekday: p.weekday!,
+    weekday: ORDER.indexOf(p.weekday!), // 0=Mon .. 6=Sun
     hour: Number(p.hour),
     minute: Number(p.minute),
     ymd: `${p.year}-${p.month}-${p.day}`,
   };
 }
 
-export function isWeekday(weekday: string): boolean {
-  return !['Sat', 'Sun'].includes(weekday);
-}
-
-/** True once the wall clock has reached the scheduled minute on a weekday. */
+/**
+ * Due when today matches the slot's weekday, the wall clock has reached its
+ * time, and it has not already fired today. Comparing "at or past" rather than
+ * "equals" means a restart mid-morning still parks people instead of skipping
+ * them — the bot needed a separate missed-request recovery path for this.
+ */
 export function isDue(
-  sched: { hour: number; minute: number },
+  slot: { weekday: number; hour: number; minute: number },
   lastParked: number | null,
   now: Date,
 ): boolean {
   const t = copenhagenParts(now);
-  if (!isWeekday(t.weekday)) return false;
-  if (t.hour * 60 + t.minute < sched.hour * 60 + sched.minute) return false;
+  if (t.weekday !== slot.weekday) return false;
+  if (t.hour * 60 + t.minute < slot.hour * 60 + slot.minute) return false;
   if (lastParked !== null && copenhagenParts(new Date(lastParked)).ymd === t.ymd) return false;
   return true;
 }
 
 type Row = {
-  user_id: number; hour: number; minute: number; last_parked: number | null;
-  plate_enc: string | null; phone_enc: string | null; last_verified_at: number;
+  user_id: number; weekday: number; hour: number; minute: number;
+  last_parked: number | null; last_verified_at: number;
 };
 
-/**
- * One tick. Catches up rather than firing exactly on the minute, so a restart
- * during the morning window still parks people instead of silently skipping them
- * — the bot needed a separate missed-request recovery path for exactly this.
- */
 export async function tick(
   db: Database.Database,
-  key: Buffer,
-  area: ParkingAreaConfig,
+  svc: ParkService,
   pushOn: boolean,
   now = new Date(),
 ): Promise<void> {
   const rows = db
     .prepare(
-      `SELECT s.user_id, s.hour, s.minute, s.last_parked,
-              u.plate_enc, u.phone_enc, u.last_verified_at
-         FROM schedules s JOIN users u ON u.id = s.user_id
-        WHERE s.enabled = 1`,
+      `SELECT s.user_id, s.weekday, s.hour, s.minute, s.last_parked, u.last_verified_at
+         FROM schedule_slots s JOIN users u ON u.id = s.user_id
+        WHERE u.plate_enc IS NOT NULL AND u.phone_enc IS NOT NULL`,
     )
     .all() as Row[];
 
   for (const r of rows) {
-    if (!r.plate_enc || !r.phone_enc) continue;
-    const state = verificationState(r.last_verified_at, now.getTime());
-    if (!mayAutoPark(state)) continue;
+    if (!mayAutoPark(verificationState(r.last_verified_at, now.getTime()))) continue;
     if (!isDue(r, r.last_parked, now)) continue;
 
-    const plate = decrypt(r.plate_enc, key);
-    const res = await registerParking(plate, decrypt(r.phone_enc, key), area);
-    db.prepare('UPDATE schedules SET last_parked = ? WHERE user_id = ?').run(now.getTime(), r.user_id);
-    logPark(db, r.user_id, 'schedule', res.ok, res.ok ? null : res.detail, now.getTime());
-    if (pushOn) {
-      await sendToUser(
-        db, r.user_id,
-        res.ok ? parkSuccessPush(plate, area.durationMinutes / 60) : parkFailurePush(plate),
-      );
+    // Stamped before the call so a crash mid-request cannot re-fire this slot
+    // on the next tick — at most one attempt per day per slot, never a loop.
+    db.prepare('UPDATE schedule_slots SET last_parked = ? WHERE user_id = ? AND weekday = ?')
+      .run(now.getTime(), r.user_id, r.weekday);
+
+    const outcome = await svc.parkUser(r.user_id, 'schedule', now.getTime());
+    if (outcome === 'capped' || outcome === 'rate-limited') {
+      console.warn(`schedule for user ${r.user_id} skipped: ${outcome}`);
     }
   }
 
@@ -109,14 +99,8 @@ async function nudgeUnverified(db: Database.Database, now: number): Promise<void
   }
 }
 
-export function startScheduler(
-  db: Database.Database,
-  key: Buffer,
-  area: ParkingAreaConfig,
-  pushOn: boolean,
-): void {
-  const run = () =>
-    tick(db, key, area, pushOn).catch((e) => console.error('scheduler tick failed:', e));
+export function startScheduler(db: Database.Database, svc: ParkService, pushOn: boolean): void {
+  const run = () => tick(db, svc, pushOn).catch((e) => console.error('scheduler tick failed:', e));
   run();
   setInterval(run, 60_000);
 }

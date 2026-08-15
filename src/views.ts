@@ -1,4 +1,5 @@
 import { VERIFY_DAYS, GRACE_DAYS, graceDaysLeft } from './verification.ts';
+import { WEEKDAYS, type Slot } from './db.ts';
 
 export function esc(s: unknown): string {
   return String(s).replace(/[&<>"']/g, (c) =>
@@ -11,32 +12,41 @@ const STYLE = `
 @media(prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#e6e8eb;--mut:#9aa3ad;--line:#272b33;--acc:#589bff;--bad:#ff6b5e;--ok:#4ade80;--card:#161920}}
 *{box-sizing:border-box}
 body{margin:0;padding:1.25rem;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
-main{max-width:34rem;margin:0 auto}
+main{max-width:34rem;margin:0 auto}main.wide{max-width:72rem}
 h1{font-size:1.35rem;margin:.2rem 0 1rem}h2{font-size:1.05rem;margin:1.5rem 0 .5rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:.75rem 0}
 label{display:block;font-size:.85rem;color:var(--mut);margin:.6rem 0 .2rem}
 input,select{width:100%;padding:.6rem;font-size:1rem;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 button{width:100%;padding:.7rem;font-size:1rem;font-weight:600;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer;margin-top:.75rem}
 button.sec{background:transparent;color:var(--fg);border:1px solid var(--line)}
+button.danger{background:var(--bad)}
 .mut{color:var(--mut);font-size:.85rem}
-.warn{border-left:3px solid var(--bad);padding-left:.75rem}
+.warn{border-left:3px solid var(--bad)}
 .notice{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;padding:.8rem;font-size:.88rem}
 table{width:100%;border-collapse:collapse;font-size:.82rem}
-td,th{text-align:left;padding:.4rem .3rem;border-bottom:1px solid var(--line);white-space:nowrap}
+td,th{text-align:left;padding:.4rem .35rem;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600}
 .wrap{overflow-x:auto}
 a{color:var(--acc)}
+.day{display:grid;grid-template-columns:1.4rem 5.5rem 1fr;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}
+.day:last-child{border-bottom:0}
+.day input[type=checkbox]{width:1.1rem;height:1.1rem;margin:0}
+.day input[type=time]{padding:.35rem}
+.day.off input[type=time]{opacity:.4}
+.pill{display:inline-block;padding:.1rem .45rem;border-radius:999px;font-size:.75rem;border:1px solid var(--line)}
+.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.grace{color:var(--bad);border-color:var(--bad)}
 .step{display:flex;gap:.6rem;align-items:baseline}
 .num{flex:0 0 1.5rem;height:1.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-size:.8rem;font-weight:700}
 `;
 
-export function page(title: string, body: string, opts: { head?: string } = {}): string {
+export function page(title: string, body: string, wide = false): string {
   return `<!doctype html><html lang="da"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f6feb">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>${esc(title)}</title><style>${STYLE}</style>${opts.head ?? ''}
-</head><body><main>${body}</main></body></html>`;
+<title>${esc(title)}</title><style>${STYLE}</style>
+</head><body><main${wide ? ' class="wide"' : ''}>${body}</main></body></html>`;
 }
 
 /**
@@ -78,17 +88,36 @@ export function loginPage(msg?: string, error?: string): string {
   );
 }
 
+function dayPicker(slots: Slot[]): string {
+  const by = new Map(slots.map((s) => [s.weekday, s]));
+  const rows = WEEKDAYS.map((name, i) => {
+    const s = by.get(i);
+    const on = !!s;
+    const time = s ? `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}` : '07:30';
+    return `<div class="day${on ? '' : ' off'}">
+      <input type="checkbox" id="d${i}" name="day" value="${i}" ${on ? 'checked' : ''}
+             onchange="this.closest('.day').classList.toggle('off', !this.checked)">
+      <label for="d${i}" style="margin:0">${name}</label>
+      <input type="time" name="time${i}" value="${time}" aria-label="Tidspunkt ${name}">
+    </div>`;
+  }).join('');
+  return `<form method="post" action="/schedule">${rows}
+    <button type="submit">Gem dage og tidspunkter</button>
+    <p class="mut">Fjern fluebenet for at slå en dag fra. Hver dag kan have sit eget tidspunkt.</p>
+  </form>`;
+}
+
 export function dashboard(o: {
   email: string;
   plate: string | null;
   phone: string | null;
-  schedule: { hour: number; minute: number; enabled: number } | null;
+  slots: Slot[];
   state: 'ok' | 'grace';
   lastVerifiedAt: number;
   pushConfigured: boolean;
+  isAdmin: boolean;
   flash?: string;
 }): string {
-  const t = (n: number) => String(n).padStart(2, '0');
   const graceBanner =
     o.state === 'grace'
       ? `<div class="card warn"><strong>Bekræft din studiemail</strong>
@@ -115,14 +144,13 @@ export function dashboard(o: {
            <button type="submit">Gem og fortsæt</button>
          </form>
        </div>
-       <p class="mut">Trin 2 og 3 (fast tidspunkt og notifikationer) kommer bagefter.</p>`,
+       <p class="mut">Bagefter vælger du dage, tidspunkter og notifikationer.</p>`,
     );
   }
 
-  const sched = o.schedule?.enabled
-    ? `<p>Automatisk parkering hver hverdag kl. <strong>${t(o.schedule.hour)}:${t(o.schedule.minute)}</strong>.</p>
-       <form method="post" action="/schedule/disable"><button class="sec" type="submit">Slå fra</button></form>`
-    : `<p class="mut">Ingen automatisk parkering. Vælg et tidspunkt, så sker det af sig selv på hverdage.</p>`;
+  const active = o.slots.length
+    ? `<p>Parkerer automatisk: <strong>${o.slots.map((s) => `${WEEKDAYS[s.weekday]!.slice(0, 3)} ${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`).join(', ')}</strong></p>`
+    : `<p class="mut">Ingen dage valgt — der sker ikke noget automatisk.</p>`;
 
   return page(
     'Parkering',
@@ -132,21 +160,26 @@ export function dashboard(o: {
        <p><strong>${esc(o.plate)}</strong> · +45 ${esc(o.phone)}</p>
        <form method="post" action="/park"><button type="submit">Parkér nu (10 timer)</button></form>
        <p class="mut">Højst 3 gange i timen.</p>
+       <details><summary class="mut">Ret bil eller telefon</summary>
+         <form method="post" action="/vehicle">
+           <label for="plate2">Nummerplade</label>
+           <input id="plate2" name="plate" required value="${esc(o.plate)}" autocapitalize="characters">
+           <label for="phone2">Telefonnummer</label>
+           <input id="phone2" name="phone" required value="${esc(o.phone)}" inputmode="numeric" pattern="[0-9]{8}">
+           <button class="sec" type="submit">Gem</button>
+         </form>
+       </details>
      </div>
      <div class="card">
-       <h2 style="margin-top:0">Fast tidspunkt</h2>
-       ${sched}
-       <form method="post" action="/schedule">
-         <label for="time">Tidspunkt på hverdage</label>
-         <input id="time" name="time" type="time" required
-                value="${o.schedule ? `${t(o.schedule.hour)}:${t(o.schedule.minute)}` : '07:30'}">
-         <button type="submit">Gem tidspunkt</button>
-       </form>
+       <h2 style="margin-top:0">Dage og tidspunkter</h2>
+       ${active}
+       ${dayPicker(o.slots)}
      </div>
      ${notificationCard(o.pushConfigured)}
      <div class="card">
        <p class="mut">Logget ind som ${esc(o.email)}. Bekræftes igen hver ${VERIFY_DAYS}. dag
        (${GRACE_DAYS} dages frist hvis du glemmer det).</p>
+       ${o.isAdmin ? '<p class="mut"><a href="/admin">Adminpanel</a></p>' : ''}
        <form method="post" action="/logout"><button class="sec" type="submit">Log ud</button></form>
      </div>
      ${DISCLOSURE}`,
@@ -172,33 +205,86 @@ function notificationCard(pushConfigured: boolean): string {
   <script type="module" src="/push.js"></script>`;
 }
 
-export function adminPage(rows: {
-  id: number;
-  email: string;
-  plate: string;
-  phone: string;
-  discord_id: string | null;
-  sched: string;
-  state: string;
-  parks: number;
-  lastPark: string;
-}[]): string {
-  const body = rows
+/* ---------------- admin ---------------- */
+
+export type AdminRow = {
+  id: number; email: string; plate: string; phone: string; discord_id: string | null;
+  days: string; state: string; parks: number; fails: number; lastPark: string; pushSubs: number;
+  createdAt: string; verifiedAt: string;
+};
+
+export function adminPage(o: {
+  rows: AdminRow[];
+  recent: { at: string; email: string; trigger: string; ok: number; detail: string | null }[];
+  stats: { lastHour: number; lastDay: number; maxHour: number; maxDay: number; spacingMs: number; queued: number };
+  dryRun: boolean;
+  flash?: string;
+}): string {
+  const rows = o.rows
     .map(
-      (r) => `<tr><td>${r.id}</td><td>${esc(r.email)}</td><td>${esc(r.plate)}</td>
-      <td>${esc(r.phone)}</td><td>${esc(r.sched)}</td><td>${esc(r.state)}</td>
-      <td>${r.parks}</td><td>${esc(r.lastPark)}</td><td>${esc(r.discord_id ?? '—')}</td></tr>`,
+      (r) => `<tr>
+        <td>${r.id}</td><td>${esc(r.email)}</td><td>${esc(r.plate)}</td><td>${esc(r.phone)}</td>
+        <td>${esc(r.days)}</td>
+        <td><span class="pill ${r.state === 'ok' ? 'ok' : 'grace'}">${esc(r.state)}</span></td>
+        <td>${r.parks}${r.fails ? ` <span style="color:var(--bad)">(${r.fails} fejl)</span>` : ''}</td>
+        <td>${esc(r.lastPark)}</td><td>${r.pushSubs}</td>
+        <td>${esc(r.verifiedAt)}</td><td>${esc(r.createdAt)}</td><td>${esc(r.discord_id ?? '—')}</td>
+      </tr>`,
     )
     .join('');
+
+  const log = o.recent
+    .map(
+      (l) => `<tr><td>${esc(l.at)}</td><td>${esc(l.email)}</td><td>${esc(l.trigger)}</td>
+        <td>${l.ok ? '<span class="pill ok">ok</span>' : '<span class="pill grace">fejl</span>'}</td>
+        <td style="white-space:normal">${esc(l.detail ?? '')}</td></tr>`,
+    )
+    .join('');
+
   return page(
     'Admin — parkering',
-    `<h1>Admin</h1>
-     <p class="mut">${rows.length} brugere. Telefonnumre og plader er dekrypteret her.</p>
-     <div class="card wrap"><table>
-       <tr><th>#</th><th>E-mail</th><th>Plade</th><th>Telefon</th><th>Plan</th>
-           <th>Status</th><th>Parkeringer</th><th>Sidst</th><th>Discord</th></tr>
-       ${body || '<tr><td colspan="9">Ingen brugere endnu.</td></tr>'}
-     </table></div>
-     <p class="mut"><a href="/">Tilbage</a></p>`,
+    `<h1>Adminpanel</h1>
+     ${o.flash ? `<div class="card">${esc(o.flash)}</div>` : ''}
+     ${o.dryRun ? '<div class="card warn"><strong>TØRKØRSEL AKTIV</strong> — der sendes ingen rigtige forespørgsler til parkerings-API\'et.</div>' : ''}
+
+     <div class="card">
+       <h2 style="margin-top:0">Forbrug mod parkerings-API'et</h2>
+       <p>Sidste time: <strong>${o.stats.lastHour}</strong> / ${o.stats.maxHour}
+          &nbsp;·&nbsp; sidste døgn: <strong>${o.stats.lastDay}</strong> / ${o.stats.maxDay}
+          &nbsp;·&nbsp; i kø: <strong>${o.stats.queued}</strong></p>
+       <p class="mut">Alle kald går gennem én kø med mindst ${o.stats.spacingMs / 1000} sekunder
+       mellem hver. Rammes loftet, springes resten over — der sendes aldrig en byge.</p>
+     </div>
+
+     <div class="card">
+       <h2 style="margin-top:0">Parkér alle nu</h2>
+       <p class="mut">Sætter alle med bil og telefon i kø, ét ad gangen med
+       ${o.stats.spacingMs / 1000} sekunders mellemrum. ${o.rows.length} brugere tager ca.
+       ${Math.ceil((o.rows.length * o.stats.spacingMs) / 60000)} minut(ter).
+       Hver bruger tæller mod sin egen grænse på 3 i timen.</p>
+       <form method="post" action="/admin/park-all"
+             onsubmit="return confirm('Parkér alle ${o.rows.length} brugere nu?')">
+         <button class="danger" type="submit">Parkér alle</button>
+       </form>
+     </div>
+
+     <div class="card wrap">
+       <h2 style="margin-top:0">Brugere (${o.rows.length})</h2>
+       <table>
+         <tr><th>#</th><th>E-mail</th><th>Plade</th><th>Telefon</th><th>Dage</th><th>Status</th>
+             <th>Parkeringer</th><th>Sidst</th><th>Push</th><th>Bekræftet</th><th>Oprettet</th><th>Discord</th></tr>
+         ${rows || '<tr><td colspan="12">Ingen brugere endnu.</td></tr>'}
+       </table>
+     </div>
+
+     <div class="card wrap">
+       <h2 style="margin-top:0">Seneste parkeringer</h2>
+       <table>
+         <tr><th>Tid</th><th>Bruger</th><th>Udløst af</th><th>Resultat</th><th>Detalje</th></tr>
+         ${log || '<tr><td colspan="5">Ingen endnu.</td></tr>'}
+       </table>
+     </div>
+     <p class="mut"><a href="/">Tilbage til din egen side</a></p>`,
+    true,
   );
 }

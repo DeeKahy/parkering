@@ -35,12 +35,16 @@ export function openDb(path: string): Database.Database {
       lapsed_notified_at INTEGER
     );
 
-    CREATE TABLE IF NOT EXISTS schedules (
-      user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      hour        INTEGER NOT NULL,
-      minute      INTEGER NOT NULL,
-      enabled     INTEGER NOT NULL DEFAULT 1,
-      last_parked INTEGER
+    -- One row per weekday a student wants parking, each with its own time.
+    -- No row for a weekday means no automatic parking that day, so turning a
+    -- single day off is a delete rather than a flag.
+    CREATE TABLE IF NOT EXISTS schedule_slots (
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      weekday     INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6), -- 0=Mon .. 6=Sun
+      hour        INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
+      minute      INTEGER NOT NULL CHECK (minute BETWEEN 0 AND 59),
+      last_parked INTEGER,
+      PRIMARY KEY (user_id, weekday)
     );
 
     CREATE TABLE IF NOT EXISTS login_tokens (
@@ -79,9 +83,38 @@ export function openDb(path: string): Database.Database {
       detail  TEXT
     );
     CREATE INDEX IF NOT EXISTS park_log_user_at ON park_log(user_id, at);
+    CREATE INDEX IF NOT EXISTS park_log_at ON park_log(at);
     CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
   `);
   return db;
+}
+
+export const WEEKDAYS = ['Mandag', 'Tirsdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lørdag', 'Søndag'];
+
+export type Slot = { weekday: number; hour: number; minute: number; last_parked: number | null };
+
+export function slotsFor(db: Database.Database, userId: number): Slot[] {
+  return db
+    .prepare('SELECT weekday, hour, minute, last_parked FROM schedule_slots WHERE user_id = ? ORDER BY weekday')
+    .all(userId) as Slot[];
+}
+
+/** Replaces the whole week in one transaction, so a save can never half-apply. */
+export function replaceSlots(
+  db: Database.Database,
+  userId: number,
+  slots: { weekday: number; hour: number; minute: number }[],
+): void {
+  db.transaction(() => {
+    // Preserve last_parked for days that survive the edit, otherwise changing
+    // Friday's time would re-park someone who already parked this morning.
+    const prev = new Map(slotsFor(db, userId).map((s) => [s.weekday, s.last_parked]));
+    db.prepare('DELETE FROM schedule_slots WHERE user_id = ?').run(userId);
+    const ins = db.prepare(
+      'INSERT INTO schedule_slots (user_id, weekday, hour, minute, last_parked) VALUES (?, ?, ?, ?, ?)',
+    );
+    for (const s of slots) ins.run(userId, s.weekday, s.hour, s.minute, prev.get(s.weekday) ?? null);
+  })();
 }
 
 /** Mirrors the bot's governor quota: 3 parking requests per user per hour. */

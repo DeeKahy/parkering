@@ -2,18 +2,20 @@ import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { readFileSync } from 'node:fs';
-import { openDb, isRateLimited, logPark } from './db.ts';
+import { openDb, slotsFor, replaceSlots, WEEKDAYS } from './db.ts';
 import { encrypt, decrypt } from './crypto.ts';
 import {
   createLoginToken, consumeLoginToken, sessionUser, destroySession,
   isAdmin, purgeExpired, NotAStudentError, LOGIN_TTL_MINUTES,
 } from './auth.ts';
 import { isValidDanishPhone, isValidDanishPlate, isValidTime } from './validate.ts';
-import { areaConfigFromEnv, registerParking } from './parking.ts';
+import { areaConfigFromEnv } from './parking.ts';
 import { mailerFromEnv, magicLinkEmail } from './mail.ts';
-import { configureVapid, saveSubscription, sendToUser, parkSuccessPush, parkFailurePush } from './push.ts';
-import { verificationState, VERIFY_DAYS } from './verification.ts';
-import { loginPage, dashboard, adminPage, page } from './views.ts';
+import { configureVapid, saveSubscription } from './push.ts';
+import { verificationState, VERIFY_DAYS, GRACE_DAYS } from './verification.ts';
+import { UpstreamQueue, throttleFromEnv } from './throttle.ts';
+import { ParkService } from './parkservice.ts';
+import { loginPage, dashboard, adminPage, page, type AdminRow } from './views.ts';
 import { startScheduler } from './scheduler.ts';
 
 const PORT = Number(process.env.PORT ?? 8120);
@@ -26,39 +28,36 @@ const key = readFileSync(process.env.ENCRYPTION_KEY_FILE ?? './data/parking_key'
 const mailer = mailerFromEnv();
 const pushOn = configureVapid();
 const area = areaConfigFromEnv();
+const throttle = throttleFromEnv();
+const svc = new ParkService(db, key, area, new UpstreamQueue(db, throttle), pushOn);
 
 if (!pushOn) console.warn('VAPID keys absent — push notifications disabled');
+if (area.dryRun) console.warn('PARKING_DRY_RUN=1 — no real parking requests will be sent');
 
 const app = new Hono();
-
 const dec = (v: string | null) => (v ? decrypt(v, key) : null);
-const me = (c: { req: { raw: Request } }) => sessionUser(db, getCookie(c as never, COOKIE));
-
-function schedFor(userId: number) {
-  return db.prepare('SELECT hour, minute, enabled FROM schedules WHERE user_id = ?').get(userId) as
-    | { hour: number; minute: number; enabled: number }
-    | undefined;
-}
+const me = (c: Parameters<typeof getCookie>[0]) => sessionUser(db, getCookie(c, COOKIE));
+const fmt = (t: number | null) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '—');
 
 app.get('/', (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
-  const flash = c.req.query('ok') ?? undefined;
   return c.html(
     dashboard({
       email: u.email,
       plate: dec(u.plate_enc),
       phone: dec(u.phone_enc),
-      schedule: schedFor(u.id) ?? null,
+      slots: slotsFor(db, u.id),
       state: u.state as 'ok' | 'grace',
       lastVerifiedAt: u.last_verified_at,
       pushConfigured: pushOn,
-      flash,
+      isAdmin: isAdmin(u.email),
+      flash: c.req.query('ok') ?? undefined,
     }),
   );
 });
 
-app.get('/login', (c) => c.html(loginPage(c.req.query('sent') ? undefined : undefined)));
+app.get('/login', (c) => c.html(loginPage()));
 
 app.post('/login', async (c) => {
   const form = await c.req.parseBody();
@@ -72,15 +71,14 @@ app.post('/login', async (c) => {
     }
     throw e;
   }
-  const link = `${BASE_URL}/auth?token=${encodeURIComponent(token)}`;
-  const { subject, text } = magicLinkEmail(link, LOGIN_TTL_MINUTES);
+  const { subject, text } = magicLinkEmail(
+    `${BASE_URL}/auth?token=${encodeURIComponent(token)}`, LOGIN_TTL_MINUTES);
   try {
     await mailer(email.trim().toLowerCase(), subject, text);
   } catch (e) {
     console.error('mail send failed:', (e as Error).message);
     return c.html(loginPage(undefined, 'Kunne ikke sende mailen lige nu. Prøv igen om lidt.'));
   }
-  // Same response whether or not the address exists — no account enumeration.
   return c.html(loginPage(`Vi har sendt et link til ${email}. Det virker i ${LOGIN_TTL_MINUTES} minutter.`));
 });
 
@@ -94,7 +92,7 @@ app.get('/auth', (c) => {
   }
   setCookie(c, COOKIE, r.session, {
     httpOnly: true, secure: SECURE, sameSite: 'Lax', path: '/',
-    maxAge: Math.floor((VERIFY_DAYS + 30) * 86_400),
+    maxAge: (VERIFY_DAYS + GRACE_DAYS) * 86_400,
   });
   return c.redirect('/');
 });
@@ -103,7 +101,8 @@ app.post('/reverify', async (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
   const token = createLoginToken(db, u.email);
-  const { subject, text } = magicLinkEmail(`${BASE_URL}/auth?token=${encodeURIComponent(token)}`, LOGIN_TTL_MINUTES);
+  const { subject, text } = magicLinkEmail(
+    `${BASE_URL}/auth?token=${encodeURIComponent(token)}`, LOGIN_TTL_MINUTES);
   try {
     await mailer(u.email, subject, text);
   } catch (e) {
@@ -131,42 +130,36 @@ app.post('/vehicle', async (c) => {
 app.post('/schedule', async (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
-  const f = await c.req.parseBody();
-  const [h, m] = String(f.time ?? '').split(':').map(Number);
-  if (h === undefined || m === undefined || !isValidTime(h, m)) {
-    return c.redirect('/?ok=' + encodeURIComponent('Ugyldigt tidspunkt.'));
-  }
-  db.prepare(
-    `INSERT INTO schedules (user_id, hour, minute, enabled) VALUES (?, ?, ?, 1)
-     ON CONFLICT(user_id) DO UPDATE SET hour = excluded.hour, minute = excluded.minute, enabled = 1`,
-  ).run(u.id, h, m);
-  return c.redirect('/?ok=' + encodeURIComponent('Tidspunkt gemt.'));
-});
+  const f = await c.req.parseBody({ all: true });
+  const raw = f.day;
+  const picked = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(Number);
 
-app.post('/schedule/disable', (c) => {
-  const u = me(c);
-  if (!u) return c.redirect('/login');
-  db.prepare('UPDATE schedules SET enabled = 0 WHERE user_id = ?').run(u.id);
-  return c.redirect('/?ok=' + encodeURIComponent('Automatisk parkering slået fra.'));
+  const slots: { weekday: number; hour: number; minute: number }[] = [];
+  for (const d of picked) {
+    if (!Number.isInteger(d) || d < 0 || d > 6) continue;
+    const [h, m] = String(f[`time${d}`] ?? '').split(':').map(Number);
+    if (h === undefined || m === undefined || !isValidTime(h, m)) {
+      return c.redirect('/?ok=' + encodeURIComponent(`Ugyldigt tidspunkt for ${WEEKDAYS[d]}.`));
+    }
+    slots.push({ weekday: d, hour: h, minute: m });
+  }
+  replaceSlots(db, u.id, slots);
+  return c.redirect('/?ok=' + encodeURIComponent(
+    slots.length ? 'Dage og tidspunkter gemt.' : 'Automatisk parkering slået fra.'));
 });
 
 app.post('/park', async (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
-  const plate = dec(u.plate_enc);
-  const phone = dec(u.phone_enc);
-  if (!plate || !phone) return c.redirect('/');
-  if (isRateLimited(db, u.id)) {
-    return c.redirect('/?ok=' + encodeURIComponent('Du kan kun parkere 3 gange i timen. Prøv igen senere.'));
-  }
-  const r = await registerParking(plate, phone, area);
-  logPark(db, u.id, 'manual', r.ok, r.ok ? null : r.detail);
-  if (pushOn) {
-    await sendToUser(db, u.id, r.ok ? parkSuccessPush(plate, area.durationMinutes / 60) : parkFailurePush(plate));
-  }
-  return c.redirect(
-    '/?ok=' + encodeURIComponent(r.ok ? 'Parkering registreret. Tjek din SMS.' : 'Parkeringen mislykkedes. Prøv igen om lidt.'),
-  );
+  const outcome = await svc.parkUser(u.id, 'manual');
+  const msg = {
+    ok: 'Parkering registreret. Tjek din SMS.',
+    failed: 'Parkeringen mislykkedes. Prøv igen om lidt.',
+    'no-vehicle': 'Du mangler at gemme bil og telefon.',
+    'rate-limited': 'Du kan kun parkere 3 gange i timen. Prøv igen senere.',
+    capped: 'Tjenesten har nået sin grænse lige nu. Prøv igen om lidt.',
+  }[outcome];
+  return c.redirect('/?ok=' + encodeURIComponent(msg));
 });
 
 app.post('/logout', (c) => {
@@ -192,33 +185,108 @@ app.post('/api/push/subscribe', async (c) => {
 
 /* ---------- admin ---------- */
 
-app.get('/admin', (c) => {
+type Guard =
+  | { kind: 'anon' }
+  | { kind: 'forbidden' }
+  | { kind: 'ok'; user: NonNullable<ReturnType<typeof me>> };
+
+function requireAdmin(c: Parameters<typeof getCookie>[0]): Guard {
   const u = me(c);
-  if (!u) return c.redirect('/login');
-  if (!isAdmin(u.email)) return c.text('Ikke tilladt', 403);
-  const users = db.prepare('SELECT * FROM users ORDER BY id').all() as Record<string, never>[];
-  const rows = users.map((raw) => {
-    const r = raw as unknown as {
-      id: number; email: string; plate_enc: string | null; phone_enc: string | null;
-      discord_id: string | null; last_verified_at: number;
-    };
-    const s = schedFor(r.id);
+  if (!u) return { kind: 'anon' };
+  if (!isAdmin(u.email)) return { kind: 'forbidden' };
+  return { kind: 'ok', user: u };
+}
+
+function adminModel(flash?: string) {
+  const users = db.prepare('SELECT * FROM users ORDER BY id').all() as unknown as {
+    id: number; email: string; plate_enc: string | null; phone_enc: string | null;
+    discord_id: string | null; created_at: number; last_verified_at: number;
+  }[];
+
+  const rows: AdminRow[] = users.map((r) => {
+    const slots = slotsFor(db, r.id);
     const stats = db
-      .prepare('SELECT COUNT(*) n, MAX(at) last FROM park_log WHERE user_id = ?')
-      .get(r.id) as { n: number; last: number | null };
+      .prepare('SELECT COUNT(*) n, SUM(ok = 0) fails, MAX(at) last FROM park_log WHERE user_id = ?')
+      .get(r.id) as { n: number; fails: number | null; last: number | null };
+    const subs = db
+      .prepare('SELECT COUNT(*) n FROM push_subscriptions WHERE user_id = ? AND failed_at IS NULL')
+      .get(r.id) as { n: number };
     return {
       id: r.id,
       email: r.email,
       plate: dec(r.plate_enc) ?? '—',
       phone: dec(r.phone_enc) ?? '—',
       discord_id: r.discord_id,
-      sched: s?.enabled ? `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}` : '—',
+      days: slots.length
+        ? slots.map((s) => `${WEEKDAYS[s.weekday]!.slice(0, 3)} ${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`).join(', ')
+        : '—',
       state: verificationState(r.last_verified_at),
       parks: stats.n,
-      lastPark: stats.last ? new Date(stats.last).toISOString().slice(0, 16).replace('T', ' ') : '—',
+      fails: stats.fails ?? 0,
+      lastPark: fmt(stats.last),
+      pushSubs: subs.n,
+      createdAt: fmt(r.created_at),
+      verifiedAt: fmt(r.last_verified_at),
     };
   });
-  return c.html(adminPage(rows));
+
+  const recent = (
+    db.prepare(
+      `SELECT p.at, u.email, p.trigger, p.ok, p.detail
+         FROM park_log p JOIN users u ON u.id = p.user_id
+        ORDER BY p.at DESC LIMIT 50`,
+    ).all() as { at: number; email: string; trigger: string; ok: number; detail: string | null }[]
+  ).map((l) => ({ ...l, at: fmt(l.at) }));
+
+  const n = (since: number) =>
+    (db.prepare('SELECT COUNT(*) n FROM park_log WHERE at >= ?').get(since) as { n: number }).n;
+
+  return {
+    rows,
+    recent,
+    stats: {
+      lastHour: n(Date.now() - 3600_000),
+      lastDay: n(Date.now() - 86_400_000),
+      maxHour: throttle.maxPerHour,
+      maxDay: throttle.maxPerDay,
+      spacingMs: throttle.minIntervalMs,
+      queued: svc.queue.depth,
+    },
+    dryRun: !!area.dryRun,
+    flash,
+  };
+}
+
+app.get('/admin', (c) => {
+  const g = requireAdmin(c);
+  if (g.kind === 'anon') return c.redirect('/login');
+  if (g.kind === 'forbidden') return c.text('Ikke tilladt', 403);
+  return c.html(adminPage(adminModel(c.req.query('ok') ?? undefined)));
+});
+
+/**
+ * Queues everyone with a saved vehicle. Returns immediately — the queue drains
+ * in the background at the configured spacing, so a click can never turn into a
+ * burst against the parking API no matter how many users exist.
+ */
+app.post('/admin/park-all', (c) => {
+  const g = requireAdmin(c);
+  if (g.kind === 'anon') return c.redirect('/login');
+  if (g.kind === 'forbidden') return c.text('Ikke tilladt', 403);
+
+  const targets = db
+    .prepare('SELECT id FROM users WHERE plate_enc IS NOT NULL AND phone_enc IS NOT NULL ORDER BY id')
+    .all() as { id: number }[];
+
+  for (const t of targets) {
+    svc.parkUser(t.id, 'manual')
+      .then((o) => { if (o !== 'ok') console.warn(`park-all: user ${t.id} -> ${o}`); })
+      .catch((e) => console.error(`park-all: user ${t.id} threw`, e));
+  }
+
+  const mins = Math.ceil((targets.length * throttle.minIntervalMs) / 60_000);
+  return c.redirect('/admin?ok=' + encodeURIComponent(
+    `${targets.length} brugere sat i kø. Det tager ca. ${mins} minut(ter).`));
 });
 
 /* ---------- PWA assets ---------- */
@@ -233,14 +301,7 @@ app.get('/manifest.webmanifest', (c) =>
 app.get('/icon.svg', (c) =>
   c.body(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f6feb"/><text x="32" y="45" font-family="system-ui" font-size="38" font-weight="700" fill="#fff" text-anchor="middle">P</text></svg>`,
-    200, { 'content-type': 'image/svg+xml' },
-  ));
-
-app.get('/sw.js', (c) =>
-  c.body(SERVICE_WORKER, 200, { 'content-type': 'text/javascript', 'cache-control': 'no-cache' }));
-
-app.get('/push.js', (c) =>
-  c.body(PUSH_CLIENT, 200, { 'content-type': 'text/javascript', 'cache-control': 'no-cache' }));
+    200, { 'content-type': 'image/svg+xml' }));
 
 const SERVICE_WORKER = `
 self.addEventListener('push', (e) => {
@@ -259,10 +320,7 @@ self.addEventListener('notificationclick', (e) => {
 });
 `;
 
-/**
- * Nothing here requests permission on load. iOS is handled first because it
- * cannot subscribe at all until the site is installed to the Home Screen.
- */
+/** Nothing here requests permission on load; the button is the only trigger. */
 const PUSH_CLIENT = `
 const box = document.getElementById('notif-body');
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
@@ -315,7 +373,12 @@ if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
 }
 `;
 
+app.get('/sw.js', (c) =>
+  c.body(SERVICE_WORKER, 200, { 'content-type': 'text/javascript', 'cache-control': 'no-cache' }));
+app.get('/push.js', (c) =>
+  c.body(PUSH_CLIENT, 200, { 'content-type': 'text/javascript', 'cache-control': 'no-cache' }));
+
 setInterval(() => purgeExpired(db), 6 * 3600_000).unref?.();
-startScheduler(db, key, area, pushOn);
+startScheduler(db, svc, pushOn);
 
 serve({ fetch: app.fetch, port: PORT }, (i) => console.log(`parkering on :${i.port} (${BASE_URL})`));

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { openDb, isRateLimited, RATE_LIMIT_PER_HOUR } from './db.ts';
+import { openDb, isRateLimited, RATE_LIMIT_PER_HOUR, replaceSlots, slotsFor } from './db.ts';
 import {
   createLoginToken, consumeLoginToken, sessionUser, isAdmin,
   NotAStudentError, LOGIN_TTL_MINUTES,
@@ -10,7 +10,7 @@ import { isStudentEmail, isValidDanishPhone, isValidDanishPlate } from './valida
 import { encrypt, decrypt } from './crypto.ts';
 import { buildPayload } from './parking.ts';
 import { verificationState, mayAutoPark, graceDaysLeft, VERIFY_MS, GRACE_MS } from './verification.ts';
-import { isDue, isWeekday, copenhagenParts } from './scheduler.ts';
+import { isDue, copenhagenParts } from './scheduler.ts';
 
 const mem = () => openDb(':memory:');
 const signIn = (db: ReturnType<typeof mem>, email = 'abc22@student.aau.dk', at = Date.now()) => {
@@ -115,30 +115,49 @@ test('reverifying resets the clock and clears reminder flags', () => {
 
 /* ---------- scheduler ---------- */
 
-test('weekends are skipped', () => {
-  assert.equal(isWeekday('Sat'), false);
-  assert.equal(isWeekday('Sun'), false);
-  assert.equal(isWeekday('Mon'), true);
-});
-
-test('schedule fires once per weekday, after the set time', () => {
-  const s = { hour: 7, minute: 30 };
+test('a slot only fires on its own weekday', () => {
   // 2026-08-10 is a Monday. 06:00 UTC = 08:00 Copenhagen (CEST).
   const monMorning = new Date('2026-08-10T06:00:00Z');
+  assert.equal(copenhagenParts(monMorning).weekday, 0, 'Monday is 0');
   assert.equal(copenhagenParts(monMorning).hour, 8, 'CEST offset applied');
-  assert.equal(isDue(s, null, monMorning), true);
-  // already parked today -> not due again
-  assert.equal(isDue(s, monMorning.getTime(), monMorning), false);
-  // before the set time -> not yet
-  assert.equal(isDue(s, null, new Date('2026-08-10T04:00:00Z')), false);
-  // Saturday -> never
-  assert.equal(isDue(s, null, new Date('2026-08-08T06:00:00Z')), false);
+  assert.equal(isDue({ weekday: 0, hour: 7, minute: 30 }, null, monMorning), true);
+  assert.equal(isDue({ weekday: 2, hour: 7, minute: 30 }, null, monMorning), false, 'Wednesday slot');
 });
 
-test('a park from yesterday does not block today', () => {
-  const s = { hour: 7, minute: 30 };
-  const yesterday = new Date('2026-08-10T06:00:00Z').getTime();
-  assert.equal(isDue(s, yesterday, new Date('2026-08-11T06:00:00Z')), true);
+test('weekends work when explicitly chosen', () => {
+  const satMorning = new Date('2026-08-08T06:00:00Z');
+  assert.equal(copenhagenParts(satMorning).weekday, 5, 'Saturday is 5');
+  assert.equal(isDue({ weekday: 5, hour: 7, minute: 30 }, null, satMorning), true);
+});
+
+test('a slot fires once per day, and not before its time', () => {
+  const s = { weekday: 0, hour: 7, minute: 30 };
+  const monMorning = new Date('2026-08-10T06:00:00Z');
+  assert.equal(isDue(s, monMorning.getTime(), monMorning), false, 'already parked today');
+  assert.equal(isDue(s, null, new Date('2026-08-10T04:00:00Z')), false, 'before the set time');
+  const lastWeek = new Date('2026-08-03T06:00:00Z').getTime();
+  assert.equal(isDue(s, lastWeek, monMorning), true, 'last week does not block today');
+});
+
+test('editing the week keeps last_parked for days that survive', () => {
+  const db = mem();
+  const r = signIn(db);
+  replaceSlots(db, r.userId, [{ weekday: 0, hour: 7, minute: 30 }, { weekday: 4, hour: 8, minute: 0 }]);
+  const parked = Date.now();
+  db.prepare('UPDATE schedule_slots SET last_parked = ? WHERE user_id = ? AND weekday = 0').run(parked, r.userId);
+  // change Friday's time; Monday must keep its stamp or it would re-park today
+  replaceSlots(db, r.userId, [{ weekday: 0, hour: 7, minute: 30 }, { weekday: 4, hour: 9, minute: 15 }]);
+  const slots = slotsFor(db, r.userId);
+  assert.equal(slots.find((s) => s.weekday === 0)?.last_parked, parked);
+  assert.equal(slots.find((s) => s.weekday === 4)?.hour, 9);
+});
+
+test('unchecking every day turns automation off', () => {
+  const db = mem();
+  const r = signIn(db);
+  replaceSlots(db, r.userId, [{ weekday: 0, hour: 7, minute: 30 }]);
+  replaceSlots(db, r.userId, []);
+  assert.equal(slotsFor(db, r.userId).length, 0);
 });
 
 /* ---------- everything else ---------- */
