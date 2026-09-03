@@ -16,7 +16,7 @@ import { configureVapid, saveSubscription } from './push.ts';
 import { verificationState, VERIFY_DAYS, GRACE_DAYS } from './verification.ts';
 import { UpstreamQueue, throttleFromEnv } from './throttle.ts';
 import { ParkService } from './parkservice.ts';
-import { loginPage, dashboard, adminPage, confirmPage, linkSentPage, page, type AdminRow } from './views.ts';
+import { loginPage, dashboard, adminPage, confirmPage, linkSentPage, page, formatCopenhagen, type AdminRow } from './views.ts';
 import { startScheduler } from './scheduler.ts';
 
 const PORT = Number(process.env.PORT ?? 8120);
@@ -38,7 +38,7 @@ if (area.dryRun) console.warn('PARKING_DRY_RUN=1, no real parking requests will 
 const app = new Hono();
 const dec = (v: string | null) => (v ? decrypt(v, key) : null);
 const me = (c: Parameters<typeof getCookie>[0]) => sessionUser(db, getCookie(c, COOKIE));
-const fmt = (t: number | null) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '-');
+const fmt = formatCopenhagen;
 
 app.get('/', (c) => {
   const u = me(c);

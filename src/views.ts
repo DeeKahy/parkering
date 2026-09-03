@@ -1,6 +1,21 @@
 import { VERIFY_DAYS, GRACE_DAYS, graceDaysLeft } from './verification.ts';
 import { WEEKDAYS, type Slot } from './db.ts';
 
+const CPH = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Copenhagen",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hour12: false,
+});
+
+/**
+ * Admin timestamps in Copenhagen time, which is the timezone people actually
+ * set their schedules in. This used to be toISOString(), which renders UTC and
+ * so read two hours slow all summer.
+ */
+export function formatCopenhagen(t: number | null): string {
+  return t ? CPH.format(t).replace(",", "") : "-";
+}
+
 export function esc(s: unknown): string {
   return String(s).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,

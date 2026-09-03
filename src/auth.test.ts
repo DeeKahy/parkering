@@ -11,6 +11,7 @@ import { encrypt, decrypt } from './crypto.ts';
 import { buildPayload } from './parking.ts';
 import { verificationState, mayAutoPark, graceDaysLeft, VERIFY_MS, GRACE_MS } from './verification.ts';
 import { isDue, copenhagenParts } from './scheduler.ts';
+import { formatCopenhagen } from './views.ts';
 
 const mem = () => openDb(':memory:');
 const signIn = (db: ReturnType<typeof mem>, email = 'abc22@student.aau.dk', at = Date.now()) => {
@@ -254,4 +255,15 @@ test('asking for a new link retires the previous one', () => {
   assert.ok(!old.ok, 'the older link must stop working');
   assert.equal(old.reason, 'used');
   assert.ok(peekLoginToken(db, second).ok);
+});
+
+test('admin timestamps render in Copenhagen time, not UTC', () => {
+  // 2026-09-03T09:47:00Z is 11:47 in Copenhagen (CEST, UTC+2).
+  const t = Date.parse('2026-09-03T09:47:00Z');
+  assert.equal(formatCopenhagen(t), '2026-09-03 11:47',
+    'showing 09:47 here is the UTC bug the admin panel had');
+  // and in winter, when Denmark is UTC+1
+  const winter = Date.parse('2026-01-15T09:47:00Z');
+  assert.equal(formatCopenhagen(winter), '2026-01-15 10:47', 'CET, not CEST');
+  assert.equal(formatCopenhagen(null), '-');
 });
