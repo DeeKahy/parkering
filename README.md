@@ -26,20 +26,25 @@ without touching the parking code.
 
 ## A note on what verification does and does not buy
 
-The upstream endpoint (`api.mobile-parking.eu/v10/permit/Tablet/confirm`) takes no
-credentials, the area key and UId are a fixed kiosk identity. Checking that a user
+Parking goes through the guest site the QR code on the AAU signs opens
+(`guestparking-api.hub.mobilparkering.dk/v1/guestparkingsite/checkout` then
+`/confirm`, which returns a parking id that is logged). If that fails, the old kiosk
+endpoint (`api.mobile-parking.eu/v10/permit/Tablet/confirm`) is tried when configured.
+Neither takes credentials: the guest site's only identity is the site id in the QR
+URL, the same for everyone who scans it, and the tablet's is a fixed area key and UId. Checking that a user
 is a student is a policy control on *this* app; it does not make the underlying
 registration more authorized than the bot's was. Consequently:
 
 - the upstream call only ever happens server-side, behind an established session
-- the area key, UId and duration live in env, never in client-visible code
+- the site id, area key, UId and duration live in env, never in client-visible code
 
 ## Configuration
 
 | Variable | Notes |
 |---|---|
-| `PARKING_AREA_ID`, `PARKING_AREA_KEY`, `PARKING_UID` | kiosk identity; required |
-| `PARKING_DURATION_MINUTES` | defaults to 600, matching the bot |
+| `PARKING_SITE_ID` | guest site id; defaults to AAU's (`de27f01d-…`, from the QR URL) |
+| `PARKING_AREA_ID`, `PARKING_AREA_KEY`, `PARKING_UID` | tablet fallback; all three or none |
+| `PARKING_DURATION_MINUTES` | tablet only, defaults to 600; the guest site sets its own 10h |
 | `MAIL_DRIVER` | `console` (dev, logs the link) or `resend` |
 | `RESEND_API_KEY`, `MAIL_FROM` | required when `MAIL_DRIVER=resend` |
 | `ENCRYPTION_KEY_FILE` | 32 raw bytes; reuse the bot's key to read migrated rows |

@@ -193,8 +193,9 @@ test('validators match the bot', () => {
 });
 
 test('payload matches the shape the bot sends', () => {
+  const tablet = { parkingAreaId: 1956, parkingAreaKey: 'ADK-4688', uid: 'u' };
   const p = buildPayload('AB12345', '12345678',
-    { parkingAreaId: 1956, parkingAreaKey: 'ADK-4688', uid: 'u', durationMinutes: 600 });
+    { siteId: 's', tablet, durationMinutes: 600 }, tablet);
   assert.equal(p.PhoneNumber, '4512345678');
   assert.equal(p.Duration, 600);
   assert.deepEqual(p.parkingAreas, [{ ParkingAreaId: 1956, ParkingAreaKey: 'ADK-4688' }]);

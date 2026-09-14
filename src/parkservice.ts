@@ -58,7 +58,10 @@ export class ParkService {
       return 'capped';
     }
 
-    logPark(this.#db, userId, trigger, res.ok, res.ok ? null : res.detail, Date.now());
+    // On success the detail records which flow worked and the upstream parking
+    // id, the one piece of evidence a permit exists beyond an HTTP 200.
+    const detail = res.ok ? [res.via, res.ref].filter(Boolean).join(' ') : res.detail;
+    logPark(this.#db, userId, trigger, res.ok, detail, Date.now());
     if (this.#pushOn) {
       await sendToUser(
         this.#db,
