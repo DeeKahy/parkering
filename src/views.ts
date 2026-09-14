@@ -189,6 +189,8 @@ export function dashboard(o: {
   email: string;
   plate: string | null;
   phone: string | null;
+  receiptOn: boolean;
+  receiptTo: string | null;
   slots: Slot[];
   state: 'ok' | 'grace';
   lastVerifiedAt: number;
@@ -248,6 +250,7 @@ export function dashboard(o: {
          </form>
        </details>
      </div>
+     ${receiptCard(o.email, o.receiptOn, o.receiptTo)}
      <div class="card">
        <h2 style="margin-top:0">Days and times</h2>
        ${active}
@@ -262,6 +265,29 @@ export function dashboard(o: {
      </div>
      ${DISCLOSURE}`,
   );
+}
+
+/**
+ * The receipt comes from APCOA, not from this site: it is APCOA's own record
+ * that the permit exists, which is the point of recommending it.
+ */
+function receiptCard(studentEmail: string, on: boolean, to: string | null): string {
+  return `<div class="card">
+    <h2 style="margin-top:0">Receipt from APCOA</h2>
+    <p class="mut">APCOA, the parking company, can email you a receipt every time your car is
+    registered. It is their own confirmation that the permit exists.</p>
+    <form method="post" action="/receipt">
+      <div class="day" style="grid-template-columns:1.4rem 1fr;border:0">
+        <input type="checkbox" id="receipt" name="receipt" ${on ? 'checked' : ''}>
+        <label for="receipt" style="margin:0;color:var(--fg);font-size:1rem">Email me APCOA's receipt (recommended)</label>
+      </div>
+      <label for="receipt_to">Send receipts to</label>
+      <input id="receipt_to" name="receipt_to" type="email" value="${esc(to ?? '')}" placeholder="${esc(studentEmail)}">
+      <p class="mut" style="margin:.3rem 0 0">Leave empty to use your student email. Whichever address
+      you use is given to APCOA.</p>
+      <button class="sec" type="submit">Save</button>
+    </form>
+  </div>`;
 }
 
 /**

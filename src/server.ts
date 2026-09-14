@@ -9,7 +9,7 @@ import {
   isAdmin, purgeExpired, NotAStudentError, TooManyLinksError,
   LOGIN_TTL_MINUTES, RESEND_COOLDOWN_SECONDS,
 } from './auth.ts';
-import { isValidDanishPhone, isValidDanishPlate, isValidTime } from './validate.ts';
+import { isValidDanishPhone, isValidDanishPlate, isValidTime, isValidEmail, normalizeEmail } from './validate.ts';
 import { areaConfigFromEnv } from './parking.ts';
 import { mailerFromEnv, magicLinkEmail } from './mail.ts';
 import { configureVapid, saveSubscription } from './push.ts';
@@ -40,6 +40,12 @@ const dec = (v: string | null) => (v ? decrypt(v, key) : null);
 const me = (c: Parameters<typeof getCookie>[0]) => sessionUser(db, getCookie(c, COOKIE));
 const fmt = formatCopenhagen;
 
+function receiptSettings(userId: number): { receiptOn: boolean; receiptTo: string | null } {
+  const r = db.prepare('SELECT receipt_email, receipt_to_enc FROM users WHERE id = ?')
+    .get(userId) as { receipt_email: number; receipt_to_enc: string | null };
+  return { receiptOn: !!r.receipt_email, receiptTo: dec(r.receipt_to_enc) };
+}
+
 app.get('/', (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
@@ -48,6 +54,7 @@ app.get('/', (c) => {
       email: u.email,
       plate: dec(u.plate_enc),
       phone: dec(u.phone_enc),
+      ...receiptSettings(u.id),
       slots: slotsFor(db, u.id),
       state: u.state as 'ok' | 'grace',
       lastVerifiedAt: u.last_verified_at,
@@ -147,6 +154,23 @@ app.post('/vehicle', async (c) => {
   return c.redirect('/?ok=' + encodeURIComponent('Saved.'));
 });
 
+app.post('/receipt', async (c) => {
+  const u = me(c);
+  if (!u) return c.redirect('/login');
+  const f = await c.req.parseBody();
+  const on = f.receipt === 'on';
+  const to = normalizeEmail(String(f.receipt_to ?? ''));
+  if (to && !isValidEmail(to)) {
+    return c.redirect('/?ok=' + encodeURIComponent('That receipt email address does not look right.'));
+  }
+  // Blank, or the student email typed out, both mean "use the student email".
+  const toEnc = to && to !== u.email ? encrypt(to, key) : null;
+  db.prepare('UPDATE users SET receipt_email = ?, receipt_to_enc = ? WHERE id = ?')
+    .run(on ? 1 : 0, toEnc, u.id);
+  return c.redirect('/?ok=' + encodeURIComponent(
+    on ? `APCOA will email receipts to ${toEnc ? to : u.email}.` : 'APCOA receipts turned off.'));
+});
+
 app.post('/schedule', async (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
@@ -173,7 +197,9 @@ app.post('/park', async (c) => {
   if (!u) return c.redirect('/login');
   const outcome = await svc.parkUser(u.id, 'manual');
   const msg = {
-    ok: 'Parking registered. Check your SMS.',
+    ok: receiptSettings(u.id).receiptOn
+      ? 'Parking registered. APCOA will email you a receipt.'
+      : 'Parking registered.',
     failed: 'Parking failed. Try again shortly.',
     'no-vehicle': 'You still need to save your car and phone.',
     'rate-limited': 'You can only park 3 times per hour. Try again later.',

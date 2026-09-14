@@ -8,6 +8,8 @@ export type User = {
   phone_enc: string | null;
   plate_enc: string | null;
   discord_id: string | null;
+  receipt_email: number;
+  receipt_to_enc: string | null;
   created_at: number;
   last_verified_at: number;
   reauth_notified_at: number | null;
@@ -86,7 +88,28 @@ export function openDb(path: string): Database.Database {
     CREATE INDEX IF NOT EXISTS park_log_at ON park_log(at);
     CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
   `);
+  migrate(db);
   return db;
+}
+
+/**
+ * Columns added after launch. CREATE TABLE IF NOT EXISTS never touches a table
+ * that already exists, so these are added here instead, idempotently.
+ */
+function migrate(db: Database.Database): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name),
+  );
+  // Ask APCOA to email its receipt on each park. Defaults to on, and the default
+  // applies to rows that already exist, which is intended: it is recommended.
+  if (!cols.has('receipt_email')) {
+    db.exec('ALTER TABLE users ADD COLUMN receipt_email INTEGER NOT NULL DEFAULT 1');
+  }
+  // Optional address for that receipt, encrypted like phone and plate.
+  // NULL means the student email.
+  if (!cols.has('receipt_to_enc')) {
+    db.exec('ALTER TABLE users ADD COLUMN receipt_to_enc TEXT');
+  }
 }
 
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];

@@ -24,6 +24,16 @@ export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+/**
+ * Any deliverable-looking address, for the APCOA receipt. Deliberately loose:
+ * it is only ever handed to APCOA, and a typo costs the student a receipt, not
+ * a permit.
+ */
+export function isValidEmail(raw: string): boolean {
+  const email = normalizeEmail(raw);
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
 export function isStudentEmail(raw: string): boolean {
   const email = normalizeEmail(raw);
   // Exactly one @, non-empty local part, and the student domain verbatim.

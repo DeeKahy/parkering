@@ -44,15 +44,19 @@ export class ParkService {
     now = Date.now(),
   ): Promise<ParkOutcome> {
     const u = this.#db
-      .prepare('SELECT plate_enc, phone_enc FROM users WHERE id = ?')
-      .get(userId) as { plate_enc: string | null; phone_enc: string | null } | undefined;
+      .prepare('SELECT email, plate_enc, phone_enc, receipt_email, receipt_to_enc FROM users WHERE id = ?')
+      .get(userId) as
+      | { email: string; plate_enc: string | null; phone_enc: string | null; receipt_email: number; receipt_to_enc: string | null }
+      | undefined;
     if (!u?.plate_enc || !u.phone_enc) return 'no-vehicle';
     if (isRateLimited(this.#db, userId, now)) return 'rate-limited';
 
     const plate = decrypt(u.plate_enc, this.#key);
     const phone = decrypt(u.phone_enc, this.#key);
+    const receiptTo = !u.receipt_email ? ''
+      : u.receipt_to_enc ? decrypt(u.receipt_to_enc, this.#key) : u.email;
 
-    const res = await this.queue.enqueue(() => registerParking(plate, phone, this.#area));
+    const res = await this.queue.enqueue(() => registerParking(plate, phone, receiptTo, this.#area));
     if (isDenied(res)) {
       console.warn(`parking suppressed for user ${userId}: global ${res.reason}`);
       return 'capped';

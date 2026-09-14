@@ -71,8 +71,13 @@ function browserHeaders(siteId: string): Record<string, string> {
   };
 }
 
-export function buildCheckout(plate: string, phone: string, cfg: ParkingAreaConfig) {
-  return { licensePlate: plate, phoneNumber: `45${phone}`, uid: cfg.siteId, email: '', customInput: '' };
+/**
+ * email is where APCOA sends its receipt, empty for none. The guest site has no
+ * SMS: AAU's page shows only the email field, and a phone number sent anyway
+ * produced no text in testing. It is still sent, as the page's API accepts it.
+ */
+export function buildCheckout(plate: string, phone: string, email: string, cfg: ParkingAreaConfig) {
+  return { licensePlate: plate, phoneNumber: `45${phone}`, uid: cfg.siteId, email, customInput: '' };
 }
 
 /** The confirm body is the checkout quote, trimmed to the fields the page sends back. */
@@ -133,13 +138,14 @@ function describe(step: string, status: number, text: string): string {
 export async function registerGuest(
   plate: string,
   phone: string,
+  email: string,
   cfg: ParkingAreaConfig,
   fetchImpl: Fetch = fetch,
 ): Promise<ParkResult> {
   const headers = browserHeaders(cfg.siteId);
   try {
     const timestamp = new Date().toISOString();
-    const co = await post(fetchImpl, `${GUEST_API}/checkout`, headers, buildCheckout(plate, phone, cfg));
+    const co = await post(fetchImpl, `${GUEST_API}/checkout`, headers, buildCheckout(plate, phone, email, cfg));
     if (!co.ok) return { ok: false, detail: describe('checkout', co.status, co.text) };
     const quote = JSON.parse(co.text) as Record<string, unknown>;
 
@@ -173,6 +179,8 @@ export async function registerTablet(
 export async function registerParking(
   plate: string,
   phone: string,
+  /** Receipt address for the guest flow, '' for none. The tablet texts the phone instead. */
+  email: string,
   cfg: ParkingAreaConfig,
   fetchImpl: Fetch = fetch,
 ): Promise<ParkResult> {
@@ -180,7 +188,7 @@ export async function registerParking(
     console.log(`[dry-run] would register ${plate} via guest site ${cfg.siteId}, no request sent`);
     return { ok: true, via: 'dry-run', ref: null };
   }
-  const guest = await registerGuest(plate, phone, cfg, fetchImpl);
+  const guest = await registerGuest(plate, phone, email, cfg, fetchImpl);
   if (guest.ok || !cfg.tablet) return guest;
 
   // Any guest failure falls back, including a rejection: the tablet is a

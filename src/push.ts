@@ -83,7 +83,7 @@ export async function sendToUser(
 export function parkSuccessPush(plate: string, hours: number): PushPayload {
   return {
     title: 'Parking registered',
-    body: `${plate} is registered for ${hours} hours. Check your SMS for confirmation.`,
+    body: `${plate} is registered for ${hours} hours.`,
     tag: 'park-result',
     url: '/',
   };
