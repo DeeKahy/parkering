@@ -1,5 +1,8 @@
 import { VERIFY_DAYS, GRACE_DAYS, graceDaysLeft } from './verification.ts';
 import { WEEKDAYS, type Slot } from './db.ts';
+import { loadChangelog, type Entry } from './changelog.ts';
+
+const CHANGES = loadChangelog();
 
 const CPH = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Copenhagen",
@@ -52,17 +55,26 @@ a{color:var(--acc)}
 .pill{display:inline-block;padding:.1rem .45rem;border-radius:999px;font-size:.75rem;border:1px solid var(--line)}
 .pill.ok{color:var(--ok);border-color:var(--ok)}.pill.grace{color:var(--bad);border-color:var(--bad)}
 .step{display:flex;gap:.6rem;align-items:baseline}
+.news{display:flex;justify-content:space-between;gap:.5rem;align-items:center;text-decoration:none;color:var(--fg);background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;padding:.55rem .8rem;margin:0 0 .75rem;font-size:.9rem}
+.news:hover{border-color:var(--acc)}.news .more{color:var(--acc);white-space:nowrap}
 .num{flex:0 0 1.5rem;height:1.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-size:.8rem;font-weight:700}
 `;
 
-export function page(title: string, body: string, wide = false): string {
+/** The newest changelog title, linking to the full list. Empty if there is none. */
+function newsBanner(changes: Entry[] = CHANGES): string {
+  const latest = changes[0];
+  if (!latest) return '';
+  return `<a class="news" href="/changelog"><span><strong>New:</strong> ${esc(latest.title)}</span><span class="more">Read more</span></a>`;
+}
+
+export function page(title: string, body: string, wide = false, news = true): string {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f6feb">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>${esc(title)}</title><style>${STYLE}</style>
-</head><body><main${wide ? ' class="wide"' : ''}>${body}</main></body></html>`;
+</head><body><main${wide ? ' class="wide"' : ''}>${news ? newsBanner() : ''}${body}</main></body></html>`;
 }
 
 /**
@@ -390,5 +402,22 @@ export function adminPage(o: {
      </div>
      <p class="mut"><a href="/">Back to your own page</a></p>`,
     true,
+  );
+}
+
+export function changelogPage(changes: Entry[] = CHANGES): string {
+  const entries = changes.map((e) => `<div class="card">
+    <h2 style="margin-top:0">${esc(e.title)}</h2>
+    ${e.blocks.map((b) => b.kind === 'p'
+      ? `<p>${esc(b.text)}</p>`
+      : `<ul>${b.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')}
+  </div>`).join('');
+  return page(
+    'Changes - Parking',
+    `<p><a href="/">Back</a></p>
+     <h1>What's changed</h1>
+     ${entries || '<p class="mut">Nothing yet.</p>'}`,
+    false,
+    false,
   );
 }

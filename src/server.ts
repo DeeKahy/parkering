@@ -16,7 +16,7 @@ import { configureVapid, saveSubscription } from './push.ts';
 import { verificationState, VERIFY_DAYS, GRACE_DAYS } from './verification.ts';
 import { UpstreamQueue, throttleFromEnv } from './throttle.ts';
 import { ParkService } from './parkservice.ts';
-import { loginPage, dashboard, adminPage, confirmPage, linkSentPage, page, formatCopenhagen, type AdminRow } from './views.ts';
+import { loginPage, dashboard, adminPage, confirmPage, linkSentPage, page, formatCopenhagen, type AdminRow, changelogPage } from './views.ts';
 import { startScheduler } from './scheduler.ts';
 
 const PORT = Number(process.env.PORT ?? 8120);
@@ -66,6 +66,9 @@ app.get('/', (c) => {
 });
 
 app.get('/login', (c) => c.html(loginPage()));
+
+// Public on purpose: the banner linking here is shown on the sign-in page too.
+app.get('/changelog', (c) => c.html(changelogPage()));
 
 app.post('/login', async (c) => {
   const form = await c.req.parseBody();
