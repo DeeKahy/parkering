@@ -2,6 +2,15 @@
 
 Newest first. The top entry's title is shown at the top of the site.
 
+## 16 September 2026: Legal Bleeghhh
+
+I rewrote the "Read this before you sign up" box so it says properly what happens with your data. Nothing about how parking works has changed.
+
+- It now says your plate, phone number and receipt email go to APCOA every time parking is registered, because that's how the permit gets made.
+- Your info is only shared if the law requires it or to sort out a disagreement about your own parking, not just because someone asks.
+- To get your data deleted, email LKAHN@student.aau.dk or text +45 53 33 35 76 from the address or number on your account.
+- I'm finishing uni soon, so the site will be run by whoever takes it over. Want to be that person? Email me.
+
 ## 14 September 2026: APCOA changed their parking system
 
 APCOA switched to a new system for registering parking, so I updated the site to use it. Parking works like before.
