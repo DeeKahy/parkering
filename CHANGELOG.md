@@ -2,6 +2,10 @@
 
 Newest first. The top entry's title is shown at the top of the site.
 
+## 30 September 2026: Oops, Strato deleted the server
+
+Oops, Strato deleted the server. Luckily I had a proper backup off site and have now hopefully recovered everything.
+
 ## 16 September 2026: Legal Bleeghhh
 
 I rewrote the "Read this before you sign up" box so it says properly what happens with your data. Nothing about how parking works has changed.
