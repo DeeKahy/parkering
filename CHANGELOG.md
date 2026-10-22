@@ -2,6 +2,13 @@
 
 Newest first. The top entry's title is shown at the top of the site.
 
+## 22 October 2026: Yes, the SMS is back
+
+APCOA has switched back to sending an SMS when your parking is registered, and stopped sending the email receipt. That's a change on their side, not on this site, and i think ive dealt with it. Parking works exactly like before.
+
+- If you got a text from APCOA this morning, that's your normal scheduled parking. It means it worked.
+- It seems that email receipt doesn't come anymore, even if it's sent along in the api call.
+
 ## 30 September 2026: Oops, Strato deleted the server
 
 Oops, Strato deleted the server. Luckily I had a proper backup off site and have now hopefully recovered everything.
