@@ -46,7 +46,7 @@ export function openDb(path: string): Database.Database {
       hour        INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
       minute      INTEGER NOT NULL CHECK (minute BETWEEN 0 AND 59),
       last_parked INTEGER,
-      PRIMARY KEY (user_id, weekday)
+      PRIMARY KEY (user_id, weekday, hour, minute)
     );
 
     CREATE TABLE IF NOT EXISTS login_tokens (
@@ -110,6 +110,33 @@ function migrate(db: Database.Database): void {
   if (!cols.has('receipt_to_enc')) {
     db.exec('ALTER TABLE users ADD COLUMN receipt_to_enc TEXT');
   }
+
+  const slotCols = db.prepare('PRAGMA table_info(schedule_slots)')
+    .all() as { name: string; pk: number }[];
+
+  if (!slotCols.some(c => c.name === 'hour' && c.pk > 0)) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE schedule_slots RENAME TO schedule_slots_old;
+
+        CREATE TABLE schedule_slots (
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+          hour INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
+          minute INTEGER NOT NULL CHECK (minute BETWEEN 0 AND 59),
+          last_parked INTEGER,
+          PRIMARY KEY (user_id, weekday, hour, minute)
+        );
+
+        INSERT INTO schedule_slots
+          SELECT user_id, weekday, hour, minute, last_parked
+          FROM schedule_slots_old;
+
+        DROP TABLE schedule_slots_old;
+      `);
+    })();
+  }
+
 }
 
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -118,7 +145,12 @@ export type Slot = { weekday: number; hour: number; minute: number; last_parked:
 
 export function slotsFor(db: Database.Database, userId: number): Slot[] {
   return db
-    .prepare('SELECT weekday, hour, minute, last_parked FROM schedule_slots WHERE user_id = ? ORDER BY weekday')
+    .prepare(`
+      SELECT weekday, hour, minute, last_parked
+      FROM schedule_slots
+      WHERE user_id = ?
+      ORDER BY weekday, hour, minute
+    `)
     .all(userId) as Slot[];
 }
 
@@ -129,14 +161,31 @@ export function replaceSlots(
   slots: { weekday: number; hour: number; minute: number }[],
 ): void {
   db.transaction(() => {
-    // Preserve last_parked for days that survive the edit, otherwise changing
-    // Friday's time would re-park someone who already parked this morning.
-    const prev = new Map(slotsFor(db, userId).map((s) => [s.weekday, s.last_parked]));
-    db.prepare('DELETE FROM schedule_slots WHERE user_id = ?').run(userId);
-    const ins = db.prepare(
-      'INSERT INTO schedule_slots (user_id, weekday, hour, minute, last_parked) VALUES (?, ?, ?, ?, ?)',
+    const prev = new Map(
+      slotsFor(db, userId).map(s => [
+        `${s.weekday}:${s.hour}:${s.minute}`,
+        s.last_parked
+      ])
     );
-    for (const s of slots) ins.run(userId, s.weekday, s.hour, s.minute, prev.get(s.weekday) ?? null);
+
+    db.prepare('DELETE FROM schedule_slots WHERE user_id = ?')
+      .run(userId);
+
+    const ins = db.prepare(`
+      INSERT INTO schedule_slots
+      (user_id, weekday, hour, minute, last_parked)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+
+    for (const s of slots) {
+      ins.run(
+        userId,
+        s.weekday,
+        s.hour,
+        s.minute,
+        prev.get(`${s.weekday}:${s.hour}:${s.minute}`) ?? null
+      );
+    }
   })();
 }
 

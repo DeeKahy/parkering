@@ -177,22 +177,41 @@ app.post('/receipt', async (c) => {
 app.post('/schedule', async (c) => {
   const u = me(c);
   if (!u) return c.redirect('/login');
+
   const f = await c.req.parseBody({ all: true });
   const raw = f.day;
   const picked = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(Number);
 
   const slots: { weekday: number; hour: number; minute: number }[] = [];
-  for (const d of picked) {
+
+  for (const d of new Set(picked)) {
     if (!Number.isInteger(d) || d < 0 || d > 6) continue;
-    const [h, m] = String(f[`time${d}`] ?? '').split(':').map(Number);
-    if (h === undefined || m === undefined || !isValidTime(h, m)) {
-      return c.redirect('/?ok=' + encodeURIComponent(`Invalid time for ${WEEKDAYS[d]}.`));
+
+    const rawTimes = f[`time${d}`];
+    const times = Array.isArray(rawTimes)
+      ? rawTimes
+      : rawTimes === undefined ? [] : [rawTimes];
+
+    for (const time of new Set(times)) {
+      const [h, m] = String(time).split(':').map(Number);
+
+      if (h === undefined || m === undefined ||
+          !/^\d{2}:\d{2}$/.test(String(time)) ||
+        !isValidTime(h, m)) {
+        return c.redirect('/?ok=' + encodeURIComponent(
+          `Invalid time for ${WEEKDAYS[d]}.`
+        ));
+      }
+
+      slots.push({ weekday: d, hour: h, minute: m });
     }
-    slots.push({ weekday: d, hour: h, minute: m });
   }
+
   replaceSlots(db, u.id, slots);
+
   return c.redirect('/?ok=' + encodeURIComponent(
-    slots.length ? 'Days and times saved.' : 'Automatic parking turned off.'));
+    slots.length ? 'Days and times saved.' : 'Automatic parking turned off.'
+  ));
 });
 
 app.post('/park', async (c) => {
