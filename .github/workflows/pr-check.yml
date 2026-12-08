@@ -1,0 +1,39 @@
+name: PR check
+
+# Runs on every pull request (forks included) and on pushes to main.
+# A red check means the change does not type-check or breaks a test.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # No lockfile is committed, so this is npm install rather than npm ci.
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      # Covers every non-test file, including server.ts and standby.ts,
+      # which no test runs end to end.
+      - name: Type-check
+        run: npx tsc -p tsconfig.json --noEmit
+
+      # tsconfig excludes *.test.ts; node --test loads those.
+      - name: Tests
+        run: npm test
