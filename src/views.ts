@@ -201,21 +201,48 @@ export function confirmPage(token: string, email: string): string {
 }
 
 function dayPicker(slots: Slot[]): string {
-  const by = new Map(slots.map((s) => [s.weekday, s]));
   const rows = WEEKDAYS.map((name, i) => {
-    const s = by.get(i);
-    const on = !!s;
-    const time = s ? `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}` : '07:30';
+    const daySlots = slots.filter(s => s.weekday === i);
+    const on = daySlots.length > 0;
+
+    const times = on
+      ? daySlots.map(s =>
+          `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`)
+      : ['07:30'];
+
     return `<div class="day${on ? '' : ' off'}">
-      <input type="checkbox" id="d${i}" name="day" value="${i}" ${on ? 'checked' : ''}
-             onchange="this.closest('.day').classList.toggle('off', !this.checked)">
+      <input type="checkbox" id="d${i}" name="day" value="${i}"
+        ${on ? 'checked' : ''}
+        onchange="this.closest('.day').classList.toggle('off', !this.checked)">
+
       <label for="d${i}" style="margin:0">${name}</label>
-      <input type="time" name="time${i}" value="${time}" aria-label="Time on ${name}">
+
+      <div>
+        <div class="times">
+          ${times.map(time => `
+            <div class="slot">
+              <input type="time" name="time${i}" value="${time}" required>
+              <button type="button" class="sec"
+                onclick="this.parentElement.remove()">Remove</button>
+            </div>
+          `).join('')}
+        </div>
+
+        <button type="button" class="sec" onclick="
+          const container = this.previousElementSibling;
+          container.insertAdjacentHTML('beforeend',
+            '<div class=&quot;slot&quot;>' +
+            '<input type=&quot;time&quot; name=&quot;time${i}&quot; value=&quot;12:00&quot; required>' +
+            '<button type=&quot;button&quot; class=&quot;sec&quot; onclick=&quot;this.parentElement.remove()&quot;>Remove</button>' +
+            '</div>');
+        ">+ Add time slot</button>
+      </div>
     </div>`;
   }).join('');
+
   return `<form method="post" action="/schedule">${rows}
     <button type="submit">Save days and times</button>
-    <p class="mut">Untick a day to turn it off. Each day can have its own time.</p>
+    <p class="mut">Each day can have multiple time slots.</p>
   </form>`;
 }
 
