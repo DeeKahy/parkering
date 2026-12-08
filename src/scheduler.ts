@@ -64,8 +64,12 @@ export async function tick(
 
     // Stamped before the call so a crash mid-request cannot re-fire this slot
     // on the next tick, at most one attempt per day per slot, never a loop.
-    db.prepare('UPDATE schedule_slots SET last_parked = ? WHERE user_id = ? AND weekday = ?')
-      .run(now.getTime(), r.user_id, r.weekday);
+    db.prepare(`
+      UPDATE schedule_slots
+      SET last_parked = ?
+      WHERE user_id = ? AND weekday = ?
+        AND hour = ? AND minute = ?
+    `).run(now.getTime(), r.user_id, r.weekday, r.hour, r.minute);
 
     const outcome = await svc.parkUser(r.user_id, 'schedule', now.getTime());
     if (outcome === 'capped' || outcome === 'rate-limited') {

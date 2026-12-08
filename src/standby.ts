@@ -42,7 +42,10 @@ const DELAY_MIN = Number(process.env.STANDBY_DELAY_MINUTES ?? 20);
 /** Replication older than this means the primary is presumed down. */
 const STALE_MIN = Number(process.env.STALE_AFTER_MINUTES ?? 15);
 
-type State = { parked: Record<string, number[]>; primaryDownSince: number | null };
+type State = {
+  parked: Record<string, (string | number)[]>;
+  primaryDownSince: number | null;
+};
 
 function loadState(): State {
   try {
@@ -85,12 +88,26 @@ export function primaryParkedToday(
   db: ReturnType<typeof openDb>,
   userId: number,
   now: Date,
+  slot?: { hour: number; minute: number },
 ): boolean {
   const today = copenhagenParts(now).ymd;
+
   const rows = db
-    .prepare('SELECT at FROM park_log WHERE user_id = ? AND ok = 1 AND at >= ?')
+    .prepare(`
+      SELECT at FROM park_log
+      WHERE user_id = ? AND ok = 1 AND at >= ?
+    `)
     .all(userId, now.getTime() - 36 * 3600_000) as { at: number }[];
-  return rows.some((r) => copenhagenParts(new Date(r.at)).ymd === today);
+
+  return rows.some(r => {
+    const t = copenhagenParts(new Date(r.at));
+
+    if (t.ymd !== today) return false;
+    if (!slot) return true;
+
+    return t.hour * 60 + t.minute >=
+           slot.hour * 60 + slot.minute;
+  });
 }
 
 async function tick(alert: Alerter, now = new Date()): Promise<void> {
@@ -125,30 +142,48 @@ async function tick(alert: Alerter, now = new Date()): Promise<void> {
       .all() as { id: number; plate_enc: string; phone_enc: string; last_verified_at: number }[];
 
     for (const u of users) {
-      if (state.parked[today]!.includes(u.id)) continue;
-      if (!mayAutoPark(verificationState(u.last_verified_at, now.getTime()))) continue;
+      if (!mayAutoPark(verificationState(
+        u.last_verified_at, now.getTime()
+      ))) continue;
 
-      const due = slotsFor(db, u.id).find((s) => standbyDue(s, now));
-      if (!due) continue;
-      if (primaryParkedToday(db, u.id, now)) continue;
+      const slots = slotsFor(db, u.id)
+        .filter(s => s.weekday === copenhagenParts(now).weekday);
 
-      const plate = decrypt(u.plate_enc, key);
-      const reason = stale
-        ? `Primary unreachable for ${Math.round(age)} min, so the standby stepped in.`
-        : `Primary is reachable but had not parked this car ${DELAY_MIN} min after ${WEEKDAYS[due.weekday]} ${String(due.hour).padStart(2, '0')}:${String(due.minute).padStart(2, '0')}.`;
+      for (const due of slots) {
+        if (!standbyDue(due, now)) continue;
 
-      const outcome = await svc.parkUser(u.id, 'retry', now.getTime());
-      // Record regardless of outcome: one attempt per car per day from here.
-      state.parked[today]!.push(u.id);
-      saveState(state);
+        const slotKey = `${u.id}:${due.hour}:${due.minute}`;
 
-      if (outcome === 'ok') await alert(msg.failoverPark(plate, reason, !!area.dryRun));
-      else await alert(msg.failoverFailed(plate, `Outcome: ${outcome}. ${reason}`));
+        if (state.parked[today]!.includes(slotKey)) continue;
+
+        // Compatibility with old standby state.
+        if (due === slots[0] &&
+            state.parked[today]!.includes(u.id)) continue;
+
+        if (primaryParkedToday(db, u.id, now, due)) continue;
+
+        const plate = decrypt(u.plate_enc, key);
+
+        const reason = stale
+          ? `Primary unreachable for ${Math.round(age)} min, so the standby stepped in.`
+          : `Primary had not parked this car after its ${due.hour}:${String(due.minute).padStart(2, '0')} slot.`;
+
+        const outcome = await svc.parkUser(
+          u.id, 'retry', now.getTime()
+        );
+
+        state.parked[today]!.push(slotKey);
+        saveState(state);
+
+        if (outcome === 'ok') {
+          await alert(msg.failoverPark(plate, reason, !!area.dryRun));
+        } else {
+          await alert(msg.failoverFailed(
+            plate, `Outcome: ${outcome}. ${reason}`
+          ));
+        }
+      }
     }
-  } finally {
-    db.close();
-  }
-}
 
 async function main(): Promise<void> {
   const alert = alerterFromEnv();

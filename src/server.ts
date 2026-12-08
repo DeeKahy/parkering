@@ -188,16 +188,25 @@ app.post('/schedule', async (c) => {
     if (!Number.isInteger(d) || d < 0 || d > 6) continue;
 
     const rawTimes = f[`time${d}`];
-    const times = Array.isArray(rawTimes)
-      ? rawTimes
-      : rawTimes === undefined ? [] : [rawTimes];
+    const times = [...new Set(
+      Array.isArray(rawTimes)
+        ? rawTimes
+        : rawTimes === undefined ? [] : [rawTimes]
+    )];
 
-    for (const time of new Set(times)) {
-      const [h, m] = String(time).split(':').map(Number);
+    if (times.length === 0 || times.length > 4) {
+      return c.redirect('/?ok=' + encodeURIComponent(
+        `Select between 1 and 4 times for ${WEEKDAYS[d]}.`
+      ));
+    }
 
-      if (h === undefined || m === undefined ||
-          !/^\d{2}:\d{2}$/.test(String(time)) ||
-        !isValidTime(h, m)) {
+    for (const time of times) {
+      const value = String(time);
+
+      const h = Number(value.slice(0, 2));
+      const m = Number(value.slice(3, 5));
+
+      if (!/^\d{2}:\d{2}$/.test(value) || !isValidTime(h, m)) {
         return c.redirect('/?ok=' + encodeURIComponent(
           `Invalid time for ${WEEKDAYS[d]}.`
         ));

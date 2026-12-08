@@ -159,14 +159,35 @@ export function replaceSlots(
   db: Database.Database,
   userId: number,
   slots: { weekday: number; hour: number; minute: number }[],
+  now = Date.now(),
 ): void {
   db.transaction(() => {
+    const previous = slotsFor(db, userId);
+
     const prev = new Map(
-      slotsFor(db, userId).map(s => [
-        `${s.weekday}:${s.hour}:${s.minute}`,
-        s.last_parked
+      previous.map(s => [
+        `${s.weekday}:${s.hour}:${s.minute}`, s
       ])
     );
+
+    const dateFormat = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Copenhagen',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+
+    const today = dateFormat.format(now);
+    const parkedToday = new Map<number, number>();
+
+    for (const s of previous) {
+      if (
+        s.last_parked !== null &&
+        dateFormat.format(s.last_parked) === today
+      ) {
+        parkedToday.set(s.weekday, s.last_parked);
+      }
+    }
 
     db.prepare('DELETE FROM schedule_slots WHERE user_id = ?')
       .run(userId);
@@ -178,13 +199,15 @@ export function replaceSlots(
     `);
 
     for (const s of slots) {
-      ins.run(
-        userId,
-        s.weekday,
-        s.hour,
-        s.minute,
-        prev.get(`${s.weekday}:${s.hour}:${s.minute}`) ?? null
+      const existing = prev.get(
+        `${s.weekday}:${s.hour}:${s.minute}`
       );
+
+      const lastParked = existing
+        ? existing.last_parked
+        : parkedToday.get(s.weekday) ?? null;
+
+      ins.run(userId, s.weekday, s.hour, s.minute, lastParked);
     }
   })();
 }
